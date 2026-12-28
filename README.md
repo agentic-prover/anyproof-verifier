@@ -1,4 +1,7 @@
-# AnyProof
+<h1><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+  <img alt="AnyProof" src="docs/logo.svg" height="72">
+</picture></h1>
 
 **Know what your agent's code really does.** Write down what a function promises. AnyProof checks the promise with the strongest
 method your machine has, and tells you how much the answer is worth: a proof, a search within limits, or a test.
