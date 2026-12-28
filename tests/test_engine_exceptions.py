@@ -1,0 +1,42 @@
+"""Which exception classes a traced Python function may name, and why some may not be."""
+import os
+import tempfile
+import unittest
+
+from ap.engine import project
+
+
+def status(body, ensures):
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "a.py"), "w") as fh:
+            fh.write("# ensures: %s\ndef f(n: int) -> int:\n%s" % (ensures, body))
+        return project.check_file(d, "a.py")["functions"][0]["status"]
+
+
+TRY = "    try:\n        %s\n    except FileNotFoundError:\n        return 1\n    except OSError:\n        return 0\n"
+
+
+class Exceptions(unittest.TestCase):
+    def test_the_class_hierarchy_is_followed(self):
+        body = ("    try:\n        if n > 3:\n            raise UnicodeError('a')\n        raise ModuleNotFoundError('b')\n"
+                "    except ValueError:\n        return 1\n    except ImportError:\n        return 2\n")
+        self.assertEqual(status(body, "result == 1 or result == 2"), "paths_proved")
+        self.assertEqual(status(body, "result == 2"), "counterexample_confirmed")
+
+    def test_an_os_error_with_a_text(self):
+        body = "    if n < 0:\n        raise OSError('bad')\n    return n\n"
+        self.assertEqual(status(body, "result >= 0"), "paths_proved")
+        self.assertEqual(status(TRY % "raise OSError('x')", "result == 0"), "paths_proved")
+
+    def test_an_error_number_chooses_the_class_out_of_sight(self):
+        for line in ("raise OSError(n, 'x')", "raise OSError(*(n, 'x'))", "E = OSError; raise E(n, 'x')"):
+            self.assertEqual(status(TRY % line, "result == 0"), "unsupported", line)
+
+    def test_what_tracing_or_the_machine_could_cause(self):
+        for name in ("AttributeError", "NameError", "RecursionError", "MemoryError"):
+            body = "    try:\n        return n\n    except %s:\n        return 0\n" % name
+            self.assertEqual(status(body, "result == n"), "unsupported", name)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,72 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/.venv/bin/python\" -I \"${CLAUDE_PLUGIN_ROOT}/anyproof.py\" hook",
+            "timeout": 45
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/.venv/bin/python\" -I \"${CLAUDE_PLUGIN_ROOT}/anyproof.py\" hook",
+            "timeout": 45
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/.venv/bin/python\" -I \"${CLAUDE_PLUGIN_ROOT}/anyproof.py\" hook",
+            "timeout": 45
+          }
+        ],
+        "matcher": "^(Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|Agent|Task|mcp__.*)$"
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/.venv/bin/python\" -I \"${CLAUDE_PLUGIN_ROOT}/anyproof.py\" hook",
+            "timeout": 45
+          }
+        ],
+        "matcher": "^(Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|Agent|Task|mcp__.*)$"
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/.venv/bin/python\" -I \"${CLAUDE_PLUGIN_ROOT}/anyproof.py\" hook",
+            "timeout": 45
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/.venv/bin/python\" -I \"${CLAUDE_PLUGIN_ROOT}/anyproof.py\" hook",
+            "timeout": 45
+          }
+        ]
+      }
+    ]
+  }
+}

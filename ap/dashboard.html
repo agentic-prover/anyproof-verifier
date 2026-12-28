@@ -1,0 +1,53 @@
+<!doctype html><!-- AnyProof -->
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>AnyProof · Verification report</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f7f5;color:#192b29;font:15px/1.45 -apple-system,BlinkMacSystemFont,Arial,sans-serif}header{background:#102c2b;color:white}nav,main{max-width:1190px;margin:auto;padding:0 5%}nav,.flex,.title,.bar,summary{display:flex;align-items:center;gap:14px}nav{height:72px}nav strong{font-size:21px;letter-spacing:-.8px}nav span{color:#a5c0b9;font-size:13px}.spacer{flex:1}main{padding-top:42px;padding-bottom:70px}h1{font-size:clamp(30px,4vw,43px);margin:3px 0;letter-spacing:-1.6px}small,.muted,time{color:#576d68;font-size:13px}.label{font:600 11px ui-monospace,monospace;letter-spacing:1.4px;text-transform:uppercase;color:#36796b}.title{justify-content:space-between;flex-wrap:wrap}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:26px 0 32px}button,input,select{font:inherit;color:inherit;border:1px solid #d5dfdb;border-radius:9px;background:white;padding:10px 14px}button,select,summary{cursor:pointer}button:hover,details:hover{border-color:#7ba49a}button[aria-pressed=true]{outline:2px solid #167964;outline-offset:-2px}.card{padding:19px 20px;text-align:left;display:flex;flex-direction:column;gap:4px}.number{font-weight:600;font-size:36px;letter-spacing:-1px}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px}.dot.ok,.dot.warn,.dot.bad,.dot.neutral{background:currentColor}.ok{color:#126b56;background:#e0f4ea}.warn{color:#895213;background:#fff0cc}.bad{color:#ae3529;background:#ffe6e0}.neutral{color:#465877;background:#eaf0fa}.pill{font:600 12px -apple-system,Arial;padding:6px 10px;border-radius:6px;white-space:nowrap}.bar{margin:12px 0;flex-wrap:wrap}.bar input{flex:1;min-width:130px}h2{font-size:21px;letter-spacing:-.6px;margin:0}details,.empty{background:white;border:1px solid #dde3e1;border-radius:10px;margin-bottom:8px;overflow:hidden}summary{padding:16px 20px;list-style:none}summary::-webkit-details-marker{display:none}summary:after{content:'+';font-size:20px;color:#53706c}details[open] summary:after{content:'−'}summary strong{font:600 15px ui-monospace,monospace}summary div{flex:1;min-width:0}div,code,small,strong{overflow-wrap:anywhere}summary small{display:block;margin-top:4px}.info{border-top:1px solid #edf0ed;padding:16px 20px;background:#fbfcfb}.clause{padding:8px 0;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}code{font:13px/1.6 ui-monospace,monospace}p{margin:8px 0}.empty{padding:42px;text-align:center}footer{margin-top:22px;font-size:13px;color:#526863}footer code{background:#e6ece9;padding:4px 7px;border-radius:4px}#logo{width:33px}button:focus-visible,summary:focus-visible{outline:3px solid #4586ce} @media(max-width:750px){.cards{grid-template-columns:repeat(2,1fr);gap:9px}.card{padding:13px}main{padding-top:25px}nav span:last-child,.evidence{display:none}summary{gap:8px;padding:12px}.bar select{max-width:45%}.title{gap:3px}}
+</style>
+<header><nav><svg id="logo" viewBox="0 0 35 35" aria-hidden="true"><path fill="#7de6be" d="M2 30 15 4h6l12 26h-7L18 12 9 30z"/><path fill="#fff" d="m12 23 4-4 3 3 10-10 3 3-13 13z"/></svg><strong>AnyProof</strong><span> / </span><span id="project"></span><div class="spacer"></div><span>Local snapshot</span></nav></header>
+<main><div class="title"><div><div class="label">Project review</div><h1>Verification report</h1></div><time id="time"></time></div>
+<div class="cards" id="cards"></div>
+<div class="flex"><h2>Contracts</h2><div class="spacer"></div><small id="count" aria-live="polite"></small></div>
+<div class="bar"><input type="search" id="search" aria-label="Search contracts" placeholder="Search files, functions or rules"><select id="filter" aria-label="Status"><option value="">All statuses</option></select><button id="reset">Reset</button></div>
+<section id="rows"></section>
+<footer>Model results apply to an encoding. Independent source replay is shown separately for each claim. Tests cover the cases run.<p>Refresh this snapshot with <code>anyproof dashboard</code></p></footer></main>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+const $=id=>document.getElementById(id), data=JSON.parse($('data').textContent);
+const add=(parent,tag,text,cls='')=>{const el=document.createElement(tag);el.textContent=text;el.className=cls;parent.append(el);return el};
+$('project').textContent=data.project;$('time').textContent=data.time;
+function group(r){if(['failing','refuted','error'].includes(r.state))return 'Failures';
+if(r.state==='waived')return 'Waived';if(r.state!=='checked')return 'Review';
+return (r.clauses||[]).some(c=>/^(tests_passed|no_counterexample)/.test(c.evidence))?'Tested':'Model'}
+const colors={Failures:'bad',Review:'warn',Model:'ok',Tested:'neutral',Waived:'neutral'};
+function matches(r,key){
+ if(key==='Model')return (r.clauses||[]).some(c=>c.evidence.startsWith('proved by '));
+ if(key==='Tested')return (r.clauses||[]).some(c=>/^(tests_passed|no_counterexample)/.test(c.evidence));
+ return group(r)===key;
+}
+const buckets=Object.keys(colors);let selected='';
+data.rows.sort((a,b)=>buckets.indexOf(group(a))-buckets.indexOf(group(b))||a.path.localeCompare(b.path));
+for(const key of ['Failures','Review','Model','Tested']){
+ const button=add($('cards'),'button','','card');
+ const cap=add(button,'span','');add(cap,'span','','dot '+colors[key]);cap.append(key);
+ add(button,'span',data.rows.filter(r=>matches(r,key)).length,'number');
+ add(button,'small',({Failures:'Failed or unreadable',Review:'Needs a decision',Model:'At least one model result',Tested:'At least one tested claim'})[key]);
+ button.dataset.key=key;button.onclick=()=>{selected=selected===key?'':key;$('filter').value='';show()};
+}
+for(const state of [...new Set(data.rows.map(r=>r.state))].sort())add($('filter'),'option',state).value=state;
+function show(){
+ for(const b of $('cards').children)b.setAttribute('aria-pressed',b.dataset.key===selected);
+ const q=$('search').value.toLowerCase(), filter=$('filter').value;
+ const rows=data.rows.filter(r=>(!selected||matches(r,selected))&&(!filter||r.state===filter)&&JSON.stringify(r).toLowerCase().includes(q));
+ $('count').textContent=rows.length+' of '+data.rows.length+' entries';$('rows').replaceChildren();
+ if(!rows.length)add($('rows'),'div',data.rows.length?'No matches. Try a different filter.':'No contracts yet. Run anyproof contract FILE, then refresh.','empty');
+ for(const r of rows){const d=add($('rows'),'details',''),s=add(d,'summary',''),groupName=group(r),box=add(s,'div','');
+ add(box,'strong',r.symbol||r.path);if(r.symbol)add(box,'small',r.path);
+ add(s,'small',(r.clauses||[]).length+((r.clauses||[]).length===1?' clause':' clauses'),'evidence');const mixed=groupName==='Tested' && r.clauses.some(c=>c.evidence.startsWith('proved '));add(s,'span',mixed?'Tested + model':r.state==='checked'?groupName:r.state,'pill '+colors[groupName]);
+ const body=add(d,'div','','info');if(r.reason)add(body,'p',r.reason);
+ for(const c of r.clauses||[]){const line=add(body,'div','','clause');add(line,'code',c.kind+' '+c.text);add(line,'small',(c.evidence.startsWith('proved ')?'model ':'')+c.evidence.replaceAll('_',' '));if(c.assurance)add(body,'p','Certificate '+c.assurance.certificate+' · translation '+c.assurance.translation+' · end-to-end '+c.assurance.end_to_end,'muted');if(c.note)add(body,'p',c.note,'muted')}
+ if(data.actions[r.state])add(body,'p',data.actions[r.state]);
+ }}
+$('search').oninput=show;$('filter').onchange=()=>{selected='';show()};$('reset').onclick=()=>{$('filter').value=$('search').value=selected='';show()};show();
+</script></html>

@@ -1,0 +1,5 @@
+{
+  "name": "anyproof",
+  "version": "0.9.0",
+  "description": "Generate a language-neutral, composable proof contract for every changed program file, publish them for users of the code, plan language-independent checks, generate verifier inputs, run tools and check pinned contracts after edits."
+}

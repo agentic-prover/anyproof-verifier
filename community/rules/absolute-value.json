@@ -1,0 +1,1 @@
+{"version":1,"id":"absolute-value","description":"Return the magnitude of a signed integer, including zero.","cases":[{"args":[-8],"expect":8},{"args":[0],"expect":0},{"args":[17],"expect":17}]}

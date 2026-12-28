@@ -1,0 +1,45 @@
+name: AnyProof
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - name: Check base rules against proposed merge
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f baseline/.anyproof/team.json || ! -f baseline/.github/anyproof/check.py ]]; then
+            echo 'Install the reviewed AnyProof baseline on the base branch first.' >&2
+            exit 2
+          fi
+          python -I baseline/.github/anyproof/check.py baseline/.anyproof/team.json candidate | tee anyproof-results.txt
+      - name: Show verification results
+        if: always()
+        shell: bash
+        run: |
+          echo '### AnyProof · team checks' >> "$GITHUB_STEP_SUMMARY"
+          if [[ -f anyproof-results.txt ]]; then
+            sed 's/^/    /' anyproof-results.txt >> "$GITHUB_STEP_SUMMARY"
+          fi

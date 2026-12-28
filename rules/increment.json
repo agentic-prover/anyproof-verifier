@@ -1,0 +1,25 @@
+{
+  "id": "increment",
+  "version": 1,
+  "description": "Return the input plus one.",
+  "cases": [
+    {
+      "args": [
+        -1
+      ],
+      "expect": 0
+    },
+    {
+      "args": [
+        0
+      ],
+      "expect": 1
+    },
+    {
+      "args": [
+        9
+      ],
+      "expect": 10
+    }
+  ]
+}

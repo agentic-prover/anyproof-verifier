@@ -1,0 +1,37 @@
+{
+  "id": "unique",
+  "version": 1,
+  "description": "Remove duplicate strings while keeping the first occurrence.",
+  "cases": [
+    {
+      "args": [
+        []
+      ],
+      "expect": []
+    },
+    {
+      "args": [
+        [
+          "b",
+          "a",
+          "b"
+        ]
+      ],
+      "expect": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "args": [
+        [
+          "",
+          ""
+        ]
+      ],
+      "expect": [
+        ""
+      ]
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{"version":1,"id":"first-match","description":"Find the first matching position, or return -1 when the value is absent.","cases":[{"args":[["a","b","b"],"b"],"expect":1},{"args":[[],"x"],"expect":-1},{"args":[["x"],"x"],"expect":0}]}

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "source": "unique.cjs",
+  "symbol": "unique",
+  "claim": "Remove duplicate strings in first-occurrence order without changing the input array.",
+  "kind": "test",
+  "harness": "unique-check.cjs",
+  "argv": ["node", "{harness}", "{source}"],
+  "pass_marker": "PASS 5 stable uniqueness cases"
+}

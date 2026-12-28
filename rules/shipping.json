@@ -1,0 +1,31 @@
+{
+  "id": "shipping",
+  "version": 1,
+  "description": "Charge 499 cents below 5000 cents and zero from 5000 cents.",
+  "cases": [
+    {
+      "args": [
+        0
+      ],
+      "expect": 499
+    },
+    {
+      "args": [
+        4999
+      ],
+      "expect": 499
+    },
+    {
+      "args": [
+        5000
+      ],
+      "expect": 0
+    },
+    {
+      "args": [
+        5001
+      ],
+      "expect": 0
+    }
+  ]
+}

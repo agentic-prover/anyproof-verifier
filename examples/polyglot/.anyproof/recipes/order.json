@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "source": "order.smt2",
+  "symbol": "order",
+  "claim": "x <= y implies max(x,y) >= y",
+  "kind": "verification",
+  "argv": ["z3", "-smt2", "{source}"]
+}
