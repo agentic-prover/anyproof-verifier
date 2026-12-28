@@ -38,21 +38,6 @@ The answer:
     examples/shop.py:4 slug: fails on an input whose type was guessed — guessed title: str
         with title="  ": IndexError: string index out of range
 
-## Does it find real mistakes?
-
-We checked 115 wrong answers that GPT-4, GPT-4 Turbo and ChatGPT gave to small public Python tasks in 2023
-([EvalPlus](https://github.com/evalplus/evalplus)). An agent wrote the contracts from the task text alone, and they were fixed before
-the first check.
-
-- AnyProof caught **64 of the 115**, each with an input on which the correct solution passes. After four fixes to its tester it
-  caught 75; two of those fixes were made after reading what it had missed.
-- It reported **none of them as proved**. Five were partly proved, and those answers named the clauses that had not been checked.
-- 35 of the wrong answers had passed the original tests of the benchmark. AnyProof caught 11 of these in the first run.
-- One answer that EvalPlus marks as right turned out to crash on input like the example in its own task.
-- Of 371 right answers, one other was reported as failing, because of a mistake in a contract.
-
-These are small, well-known tasks. The numbers say little about large projects or other languages.
-
 ## What the results mean
 
 | Result | Meaning |
