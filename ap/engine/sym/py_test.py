@@ -69,6 +69,8 @@ class NoGenerator(Exception):
 
 
 TEXTS = []         # str constants of the code under test: a branch on one is hardly ever met by chance
+SETS = []        # sets of characters that a requires clause names: c in "abc"
+LENGTHS = []     # numbers that a requires clause compares a length with
 
 
 def make(t, rng, pool, depth=0):
@@ -91,6 +93,10 @@ def make(t, rng, pool, depth=0):
     if t is float:
         return rng.choice((0.0, 1.0, -1.0, 0.5, 2.5, -3.25, 1e9, 1e-9, float(rng.randint(-50, 50)), rng.uniform(-10, 10)))
     if t is str:
+        if SETS and rng.random() < 0.5:         # characters and lengths that the contract itself names
+            some = rng.choice(SETS)
+            return "".join(rng.choice(some) for _ in range(
+                rng.choice(LENGTHS) if LENGTHS and rng.random() < 0.7 else rng.choice((0, 1, 2, 3, 5, 9))))
         if TEXTS and rng.random() < 0.25:
             word = rng.choice(TEXTS)
             r = rng.random()
@@ -172,7 +178,8 @@ def nudge(v, t, rng, pool):
         return v + rng.choice((-10, -1, 1, 10)) if rng.random() < 0.7 else make(int, rng, pool)
     if type(v) is str:
         i = rng.randint(0, len(v))
-        piece = rng.choice(TEXTS) if TEXTS and rng.random() < 0.4 else rng.choice(ALPHABET)
+        piece = (rng.choice(TEXTS) if TEXTS and rng.random() < 0.4 else
+                 rng.choice(rng.choice(SETS)) if SETS and rng.random() < 0.7 else rng.choice(ALPHABET))
         return rng.choice((v[:i] + piece + v[i:], v[:i] + piece + v[i + 1:], v[:i] + v[i + 1:]))
     if type(v) is list:
         inner, i, out = args[0] if args else int, rng.randint(0, len(v)), list(v)
@@ -373,6 +380,15 @@ def main():
         for n in ast.walk(ast.parse(c.text.replace("==>", "or"), mode="eval")):
             if isinstance(n, ast.Constant) and type(n.value) is str and 0 < len(n.value) <= 60 and n.value not in TEXTS:
                 TEXTS.append(n.value)
+            if isinstance(n, ast.Compare) and len(n.ops) == 1:
+                a, b = n.left, n.comparators[0]
+                if isinstance(n.ops[0], ast.In) and isinstance(a, ast.Name) and isinstance(b, ast.Constant) \
+                        and type(b.value) is str and b.value and b.value not in SETS:
+                    SETS.append(b.value)
+                for x, y in ((a, b), (b, a)):
+                    if isinstance(x, ast.Call) and isinstance(x.func, ast.Name) and x.func.id == "len" \
+                            and isinstance(y, ast.Constant) and type(y.value) is int and 0 <= y.value <= 200:
+                        LENGTHS.append(y.value)
     ensures = [c for c in (read("ensures", t) for t in spec.get("ensures", [])) if c]
     raises = {}
     for key, text in (spec.get("raises") or {}).items():

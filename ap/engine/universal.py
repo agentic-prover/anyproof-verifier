@@ -4954,7 +4954,7 @@ def check_once(text, lang, name, spec=None, max_paths=200, timeout_ms=4000, extr
         return report
 
 
-VERSION = "universal-26"
+VERSION = "universal-27"
 SETTLED = ("model_proved", "tool_proved", "counterexample_confirmed", "invalid_specification", "vacuous", "unchecked")
 
 

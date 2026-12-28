@@ -303,6 +303,9 @@ def _check_function(a):
                 res.get("reason", "").startswith("parameter ") and res["reason"].endswith(" has no declared type")):
             from . import guess
             return guess.tested(res, text, name, spec, source)
+        if not only:
+            from . import limits
+            res = limits.bounded(res, text, lang, name, spec, timeout_ms)
         # what proof left open is tested on generated inputs, and reported as tested
         return testing.add(res, text, lang, name, spec, source)
     except Exception as e:      # a fault never looks like a verdict
@@ -349,7 +352,7 @@ def traced_report(text, lang, specs, timeout_ms, max_paths=60, path=None):
             if r.get("status") == "paths_proved":
                 nested.update(r.get("callee_proofs") or {})
         for k, f in enumerate(found):
-            if results[k].get("status") in ("inconclusive", "bounded_no_violation") and f["name"] in nested:
+            if results[k].get("status") in ("inconclusive", "bounded_no_violation", "bounded_proof") and f["name"] in nested:
                 results[k] = nested[f["name"]]
     for k, f in enumerate(found):
         if lang not in universal.TRACERS and lang != "cpp":
@@ -453,7 +456,7 @@ def hybrid(text, lang, report, path, specs, chosen="auto"):
         return report
     traced = {e["name"]: (e["status"], e.get("reason")) for e in report["functions"]}
     for e in report["functions"]:
-        if e["status"] in ("bounded_no_violation", "tested_no_violation"):
+        if e["status"] in ("bounded_no_violation", "bounded_proof", "tested_no_violation"):
             e["status"] = "inconclusive"         # open to a stronger method; restored below otherwise
     read = universal.c_ops if lang in langtest.LIKE_C else universal.c_operators
     shown = {name: dict(spec, requires=[read(c) for c in spec.get("requires", [])],
@@ -772,6 +775,13 @@ WORDS = {
 }
 
 
+def limits_of(f):
+    """The limits of a bounded proof: the tool's when a tool decided (`engine_status` then holds the own method's
+    answer), otherwise those of AnyProof's own method."""
+    own = f.get("universal") or {}
+    return own.get("within") if own.get("status") == "bounded_proof" and not f.get("engine_status") else (f.get("backend") or {}).get("within")
+
+
 def headline(f):
     """The status of one function in words. A tool's proof is about calls that return, unless the
     adapter says that the tool also proved that every call returns; so is a traced proof that
@@ -783,7 +793,7 @@ def headline(f):
     if st == "tested_no_violation" and (f.get("universal") or f).get("no_contract"):
         return "TESTED only, no crash on generated inputs (no contract, not a proof)"
     if st == "bounded_proof":
-        return "%s, only for: %s" % (WORDS[st], (f.get("backend") or {}).get("within"))
+        return "%s, only for: %s" % (WORDS[st], limits_of(f))
     return WORDS.get(st, st)
 
 
@@ -1072,7 +1082,7 @@ NOTE = ("Proved on every path means: the real function was executed under a trac
         "that were checked. It trusts the tracer's table of operator meanings and the solver, and is not "
         "kernel-checked. Proved by an installed verifier means that tool proved the contract as translated for "
         "it, and trusts that tool and the translation. May fail (not reproduced) is a tool's report that no real "
-        "run confirmed. A reproduced failure is a real run of the real function. Bounded, not decided and not "
+        "run confirmed. A reproduced failure is a real run of the real function. A bounded proof covers the limits it names and nothing beyond them. Searched, not decided and not "
         "analysed results carry no guarantee. For calls that return means: an input on which the function "
         "runs forever is not excluded.")
 

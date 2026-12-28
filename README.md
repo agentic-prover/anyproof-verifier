@@ -45,7 +45,7 @@ The answer:
 | FAILS (input reproduced) | The real function was run on the printed input, and it crashed or broke its contract |
 | proved for every input | AnyProof's own method covered every path of the real function, for every input the contract allows |
 | proved by an installed verifier | That tool proved the contract as AnyProof translated it. The answer names the tool |
-| BOUNDED proof, only for: … | A tool covered every input and every path inside the limits it names, for example loops up to 8 rounds. Nothing is known beyond them |
+| BOUNDED proof, only for: … | AnyProof or an installed tool covered every input and every path inside the limits it names, for example lists with at most 5 elements. Nothing is known beyond them |
 | no failure found, but the search was not complete | A search stopped before it had covered everything. This is not a proof |
 | TESTED only | Generated inputs were run and nothing failed. This is not a proof |
 | fails on an input whose type was guessed | The function declares no types. AnyProof tried values that fit its code, and one failed. Add the types to be sure |

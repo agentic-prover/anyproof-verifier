@@ -104,7 +104,7 @@ def add(result, text, lang, name, spec, source=None, got=None):
     """`result` with what testing found, if the language has a test runner and the result was open."""
     # A bounded search follows branches; a value that matters without one (inside a library call) is easier to meet by
     # chance. Python alone: elsewhere it takes a second build.
-    bounded = result.get("status") == "bounded_no_violation" and lang == "python"
+    bounded = result.get("status") in ("bounded_no_violation", "bounded_proof") and lang == "python"
     # A clause that the proof could not read can still be run, on the values of real calls.
     partly = result.get("status") == "partly_proved"
     if lang not in RUNNERS or result.get("status") not in OPEN and not bounded and not partly:

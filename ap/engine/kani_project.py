@@ -34,6 +34,7 @@ import time
 from . import backends, front_ts, procs, translate
 
 UNWIND, SECONDS, BUILD, REAL = 10, 30, 240, 180     # loop rounds; seconds for one harness, for a build, for the real run's build
+WAIT_POOL = 7200    # when a whole crate is checked, its files take turns: each waits for all before it
 TOTAL = 900         # seconds for all functions of one file; what is not decided then stays open
 SMALL = 2           # the longest sequence when the usual inputs take too long
 ROUNDS, VARIANTS = 12, 10
@@ -448,10 +449,12 @@ class Crate:
         import fcntl
         os.makedirs(self.home, mode=0o700, exist_ok=True)
         self.lock = open(os.path.join(self.home, "lock"), "w")
-        end = min(time.time() + int(self.options.get("wait", 300)), procs.UNTIL[0] or float("inf"))
+        end = min(time.time() + int(self.options.get("wait", WAIT_POOL if os.environ.get("ANYPROOF_IN_POOL") else 300)), procs.UNTIL[0] or float("inf"))
         while True:
             try:
                 fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                # the time for this file begins now: waiting for the other files of the crate does not use it up
+                self.deadline = min(time.time() + int(self.options.get("total") or TOTAL), procs.UNTIL[0] or float("inf"))
                 return self
             except OSError:
                 if time.time() > end:
