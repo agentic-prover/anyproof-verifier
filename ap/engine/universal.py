@@ -35,7 +35,7 @@ import time
 
 import z3
 
-from . import procs, api, ir, names as names_check, spec as spec_lang, state, unfixed
+from . import procs, api, ir, names as names_check, rounding, spec as spec_lang, state, unfixed
 from .vc import decode, sval
 
 try:
@@ -212,13 +212,13 @@ MAKERS = {"date": [("year", "int"), ("month", "int"), ("day", "int")],
           "timedelta": [("days", "int"), ("seconds", "int")],
           "path": [("text", "str")]}
 INJECTED = {"typing": {"Dict", "List", "Optional", "Tuple", "Set", "FrozenSet", "Any", "Union", "Sequence", "Iterable",
-                       "Mapping", "Callable", "Iterator"},
+                       "Mapping", "Callable", "Iterator", "Final"},
             "dataclasses": {"dataclass", "field"}, "datetime": {"date", "datetime", "timedelta"},
             "pathlib": {"Path", "PurePath", "PurePosixPath"}}
 
 
 # names of types that the tester supplies as well (sym/py_test.py)
-RUN_INJECTED = {"typing": {"TypeVar", "Literal", "MutableSequence", "MutableMapping", "AbstractSet", "Collection", "Final"},
+RUN_INJECTED = {"typing": {"TypeVar", "Literal", "MutableSequence", "MutableMapping", "AbstractSet", "Collection"},
                 "collections.abc": {"Sequence", "Iterable", "Mapping", "MutableSequence", "MutableMapping", "Collection", "Set", "Callable",
                                     "Iterator"}}
 
@@ -4406,14 +4406,46 @@ def check_once(text, lang, name, spec=None, max_paths=200, timeout_ms=4000, extr
             short += [z3.Length(v) <= 8 for v in bare if z3.is_expr(v) and z3.is_string(v)]
             short += [z3.Length(z3.Select(v[1], i)) <= 8 for v in bare if isinstance(v, tuple) and v[0] == "list"
                       and z3.is_string(z3.Select(v[1], 0)) for i in range(6)]
+        # A product or quotient of floats is seldom decided bit by bit. Asked with real numbers and the rounding
+        # error of IEEE 754, the solver may show that there is no solution, and then there is none (rounding.py).
+        weak = rounding.weaker(list(base) + list(extra))
+        if weak and weak[1]:
+            numbers = [v for v in bare if z3.is_expr(v) and (z3.is_int(v) or z3.is_bool(v))]
+            ruled_out = []
+            for cap in ([short, []] if short and want_model else [[]]):
+                for _ in range(10):
+                    r, m = ask(weak[0] + ruled_out + cap, tries=3)
+                    if r == z3.unsat and not cap:
+                        return r, None
+                    if r != z3.sat or not numbers:
+                        break
+                    # Only a guess: the exact formula is asked about these very numbers. When it has no solution with
+                    # them, they are ruled out, and the weaker one is asked for others.
+                    guess = [v == m.eval(v, True) for v in numbers]
+                    r, m = ask(list(base) + list(extra) + guess)
+                    if r == z3.sat:
+                        return r, m
+                    if r != z3.unsat:
+                        break
+                    ruled_out.append(z3.Not(z3.And(guess)))
         for cap in ([short, []] if short and want_model else [[]]):     # preferred; never required
-            s = z3.Solver()
-            s.set("timeout", timeout_ms)
-            s.add(*base)
-            s.add(*extra)
-            s.add(*cap)
-            r = s.check()
+            r, m = ask(list(base) + list(extra) + cap)
             if r == z3.sat:
+                break
+        if r == z3.unknown and weak and not weak[1] and ask(weak[0], tries=3)[0] == z3.unsat:
+            return z3.unsat, None
+        return r, m
+
+    def ask(formulas, tries=0):
+        """The solver's answer. Whether it finds one about products of reals often depends on where it starts, so
+        `tries` short attempts from different places come before the long one."""
+        for k in range(tries + 1):
+            s = z3.Solver()
+            s.set("timeout", timeout_ms if k == tries else min(700, timeout_ms))
+            s.set("random_seed", k if k < tries else 0)
+            s.add(*formulas)
+            r = s.check()
+            if r != z3.unknown:
                 break
         return r, (s.model() if r == z3.sat else None)
 

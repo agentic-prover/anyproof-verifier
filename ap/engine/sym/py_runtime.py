@@ -1479,7 +1479,7 @@ def load(text, source, space, plain):
     space.update(dataclass=dataclasses.dataclass, field=dataclasses.field, date=datetime.date,
                  datetime=datetime.datetime, timedelta=datetime.timedelta, Path=TracedPath, PurePath=TracedPath,
                  PurePosixPath=TracedPath)
-    for n in ("Dict", "List", "Optional", "Tuple", "Set", "FrozenSet", "Any", "Union", "Sequence", "Iterable",
+    for n in ("Final", "Dict", "List", "Optional", "Tuple", "Set", "FrozenSet", "Any", "Union", "Sequence", "Iterable",
               "Mapping", "Callable", "Iterator"):
         space[n] = getattr(typing, n)
     if plain:
