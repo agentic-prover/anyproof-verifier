@@ -1053,6 +1053,12 @@ _cache = {}
 QUICK = ("cbmc", "jbmc", "kani", "esbmc")
 
 
+# Verifiers that prove, asked by default but after all others and only about what those leave open (or cover only inside
+# limits), with the seconds each may take for one function. Each was given hundreds of false contracts first and proved none
+# (docs/engineering/attacks/provers.py); the other installed provers added nothing to these and run when they are named.
+LAST = {"flux": 30, "verus": 30, "creusot": 40, "openjml": 10, "cpachecker": 20, "ultimate": 30}
+
+
 def active(lang, chosen=None):
     """Backends that may be consulted for this language, strongest method first."""
     _plugins()
@@ -1060,13 +1066,13 @@ def active(lang, chosen=None):
     for b in REGISTRY:
         if lang not in b.langs or not b.adapter or b.executes_code and chosen != b.name and not getattr(b, "same_gate", False):
             continue
-        if getattr(b, "on_request", False) and chosen != b.name:
+        if getattr(b, "on_request", False) and b.name not in LAST and chosen != b.name:
             continue        # a plug-in tool runs when the agent or the project's configuration names it
 
         if chosen not in (None, "auto", b.name):
             continue
         if chosen != b.name and os.environ.get("ANYPROOF_QUICK") and b.name not in QUICK and (
-                getattr(b, "on_request", None) is not False):
+                getattr(b, "on_request", None) is not False or b.name in LAST):
             continue
         if b.name not in _cache:
             _cache[b.name] = b.detect()
@@ -1087,6 +1093,15 @@ def limited(lang, res):
     return lang == "python" and res["status"] == "bounded_no_violation" and bool(res.get("within"))
 
 
+def comes_last(b, chosen):
+    return b.name in LAST and chosen != b.name
+
+
+def _question_for(b, chosen, options, line):
+    """The options of one question: a verifier that comes last has its own limit of time."""
+    return dict({"timeout": LAST[b.name]} if comes_last(b, chosen) else {}, **dict(options or {}, line=line))
+
+
 def _question(b, name, spec, asked):
     return b.name, name, repr(spec), repr(sorted(asked.items(), key=repr))
 
@@ -1098,19 +1113,20 @@ def _answer(b, text, lang, name, spec, asked):
 
 
 @contextlib.contextmanager
-def side_by_side(text, lang, report, specs, chosen, options, jobs):
+def side_by_side(text, lang, report, specs, chosen, options, jobs, last=False):
     """While this holds, `assist` finds the answers of the installed tools about this file already asked for, `jobs` at a time.
     It only saves waiting: the questions are the ones `assist` asks, and it alone decides what an answer means."""
     from concurrent.futures import Future, ThreadPoolExecutor
     from . import names
-    tools = sorted((b for b, _ in active(lang, chosen) if not hasattr(b, "assist_file") and not getattr(b, "whole_file", False)),
-                   key=lambda b: getattr(b, "turn", 1))
+    tools = sorted((b for b, _ in active(lang, chosen) if not hasattr(b, "assist_file") and not getattr(b, "whole_file", False)
+                    and comes_last(b, chosen) == last), key=lambda b: list(LAST).index(b.name) if last else getattr(b, "turn", 1))
+    mine = []
 
-    def in_turn(name, spec, asked, waiting):
+    def in_turn(name, spec, line, waiting):
         """An open function: the first tool with an answer is enough, as in `assist`."""
         for b, future in waiting:
             try:
-                got = b.check(text, lang, name, spec, asked)
+                got = b.check(text, lang, name, spec, _question_for(b, chosen, options, line))
             except Exception as e:
                 future.set_exception(e)
                 continue
@@ -1132,17 +1148,78 @@ def side_by_side(text, lang, report, specs, chosen, options, jobs):
                 continue
             asked = dict(options, line=e.get("line"))
             spec = specs.get(e["name"])
+            if last and not (e["status"] in UNDECIDED or within_limits(e)):
+                continue
             if e["status"] in ("paths_proved", "partly_proved"):        # a proof of our own is put to every tool
                 for b in tools:
-                    AHEAD[_question(b, e["name"], spec, asked)] = pool.submit(b.check, text, lang, e["name"], spec, asked)
+                    mine.append(_question(b, e["name"], spec, asked))
+                    AHEAD[mine[-1]] = pool.submit(b.check, text, lang, e["name"], spec, asked)
                 continue
             waiting = [(b, Future()) for b in tools]
-            AHEAD.update((_question(b, e["name"], spec, asked), future) for b, future in waiting)
-            pool.submit(in_turn, e["name"], spec, asked, waiting)
+            for b, future in waiting:
+                mine.append(_question(b, e["name"], spec, _question_for(b, chosen, options, e.get("line"))))
+                AHEAD[mine[-1]] = future
+            pool.submit(in_turn, e["name"], spec, e.get("line"), waiting)
         yield
     finally:                # nothing waits any more, so what has not begun need not begin
-        AHEAD.clear()
+        for q in mine:
+            AHEAD.pop(q, None)
         pool.shutdown(wait=True, cancel_futures=True)
+
+
+def within_limits(entry):
+    """True for a proof that holds inside named limits only."""
+    b = entry.get("backend") or {}
+    return entry["status"] in ("bounded_no_violation", "bounded_proof") and b.get("status") == entry["status"] and bool(b.get("within"))
+
+
+def _in_turn(text, lang, report, specs, tools, chosen, options):
+    """The tools in their order, for every function that is open. After a proof inside limits those that come last are asked
+    for a proof without them; nothing less than that replaces it."""
+    for entry in report["functions"]:
+        covered = bool(tools) and comes_last(tools[0][0], chosen) and within_limits(entry)
+        if entry["status"] not in UNDECIDED and not covered or entry.get("engine_note"):
+            continue        # a contract written for another tool is never checked without it
+        kept, bounded = state.reason(text, lang, entry["name"]), covered
+        for b, version in tools:
+            asked = _question_for(b, chosen, options, entry.get("line"))
+            if kept and b.method != TESTING:
+                # it would prove what the first call does, unless its run in the project gives such variables every value
+                if lang not in getattr(b, "any_state", ()) or not asked.get("path") or state.reason(
+                        text, lang, entry["name"], kept=False):
+                    continue
+                asked = dict(asked, in_project=True)
+            res = _answer(b, text, lang, entry["name"], specs.get(entry["name"]), asked)
+            if res is None:
+                continue
+            if b.method == FINDER and res["status"] not in ("potential_counterexample", "inconclusive"):
+                res = nothing_found(b.name)         # whatever the adapter says: a finder never gives a positive result
+            spec = specs.get(entry["name"]) or {}
+            whole = ("tool_proved", "bounded_no_violation") if lang == "python" and res.get("within") else ("tool_proved",)
+            if res["status"] in whole and spec.get("requires"):
+                # a proof under requires clauses that no input meets says nothing about the code: ask the
+                # same tool to prove an impossible result; if it can, the contract is never exercised
+                absurd = b.check(text, lang, entry["name"], dict(spec, ensures=["1 == 0"]), asked)
+                if absurd and absurd.get("status") in whole:
+                    res = {"status": "inconclusive", "reason":
+                           "%s proves any result under these requires clauses: no input meets them (or the "
+                           "function never returns), so the proof says nothing about the code" % b.name}
+            if res["status"] in ("tool_proved", "bounded_no_violation") and not getattr(b, "sees_unset", False):
+                why = state.unset(text, lang, entry["name"])
+                if why:
+                    res = {"status": "inconclusive", "reason": "%s found nothing wrong, but %s" % (b.name, why)}
+            if bounded and res["status"] not in ("tool_proved",) + (() if covered else ("potential_counterexample",)):
+                continue
+            entry["backend"] = {"tool": b.name, "version": version, "method": b.method, "trust": b.trust, **res}
+            if res["status"] != "inconclusive":
+                if not bounded:
+                    entry["engine_status"] = entry["status"]
+                    entry["engine_reason"] = entry.get("reason")
+                entry["status"] = res["status"]
+                entry["reason"] = res.get("reason", "")
+                bounded = limited(lang, res)
+                if not bounded:
+                    break
 
 
 def assist(text, lang, report, chosen="auto", options=None):
@@ -1176,50 +1253,12 @@ def assist(text, lang, report, chosen="auto", options=None):
             report.update((k, v) for k, v in shown.items() if k != "functions")
             report["functions"] += shown["functions"][had:]
     # the first answer counts, so one that can prove is asked before one that can only search
-    tools = sorted(((b, v) for b, v in tools if not hasattr(b, "assist_file")), key=lambda t: getattr(t[0], "turn", 1))
-    for entry in report["functions"]:
-        if entry["status"] not in UNDECIDED or entry.get("engine_note"):
-            continue        # a contract written for another tool is never checked without it
-        kept, bounded = state.reason(text, lang, entry["name"]), False
-        for b, version in tools:
-            asked = dict(options or {}, line=entry.get("line"))
-            if kept and b.method != TESTING:
-                # it would prove what the first call does, unless its run in the project gives such variables every value
-                if lang not in getattr(b, "any_state", ()) or not asked.get("path") or state.reason(
-                        text, lang, entry["name"], kept=False):
-                    continue
-                asked = dict(asked, in_project=True)
-            res = _answer(b, text, lang, entry["name"], specs.get(entry["name"]), asked)
-            if res is None:
-                continue
-            if b.method == FINDER and res["status"] not in ("potential_counterexample", "inconclusive"):
-                res = nothing_found(b.name)         # whatever the adapter says: a finder never gives a positive result
-            spec = specs.get(entry["name"]) or {}
-            whole = ("tool_proved", "bounded_no_violation") if lang == "python" and res.get("within") else ("tool_proved",)
-            if res["status"] in whole and spec.get("requires"):
-                # a proof under requires clauses that no input meets says nothing about the code: ask the
-                # same tool to prove an impossible result; if it can, the contract is never exercised
-                absurd = b.check(text, lang, entry["name"], dict(spec, ensures=["1 == 0"]), asked)
-                if absurd and absurd.get("status") in whole:
-                    res = {"status": "inconclusive", "reason":
-                           "%s proves any result under these requires clauses: no input meets them (or the "
-                           "function never returns), so the proof says nothing about the code" % b.name}
-            if res["status"] in ("tool_proved", "bounded_no_violation") and not getattr(b, "sees_unset", False):
-                why = state.unset(text, lang, entry["name"])
-                if why:
-                    res = {"status": "inconclusive", "reason": "%s found nothing wrong, but %s" % (b.name, why)}
-            if bounded and res["status"] not in ("potential_counterexample", "tool_proved"):
-                continue
-            entry["backend"] = {"tool": b.name, "version": version, "method": b.method, "trust": b.trust, **res}
-            if res["status"] != "inconclusive":
-                if not bounded:
-                    entry["engine_status"] = entry["status"]
-                    entry["engine_reason"] = entry.get("reason")
-                entry["status"] = res["status"]
-                entry["reason"] = res.get("reason", "")
-                bounded = limited(lang, res)
-                if not bounded:
-                    break
+    rest = [(b, v) for b, v in tools if not hasattr(b, "assist_file")]
+    _in_turn(text, lang, report, specs, sorted((t for t in rest if not comes_last(t[0], chosen)), key=lambda t: getattr(t[0], "turn", 1)), chosen, options)
+    late = sorted((t for t in rest if comes_last(t[0], chosen)), key=lambda t: list(LAST).index(t[0].name))
+    if late and not report.get("agreed"):       # what is proved already does not need them
+        with side_by_side(text, lang, report, specs, chosen, dict(options or {}), 3, last=True):
+            _in_turn(text, lang, report, specs, late, chosen, options)
     for entry in report["functions"]:       # one place for every route by which a tool's result comes in
         b = entry.get("backend") or {}
         if entry["status"] == b.get("status") == "bounded_no_violation" and b.get("within"):

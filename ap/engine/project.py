@@ -423,7 +423,7 @@ def second_opinion(text, lang, report, path, specs, chosen="auto", every=False):
         return report
     pairs = []
     for name in [b.name for b in tools] if each else [chosen]:
-        asked = {"functions": [dict({k: v for k, v in e.items() if k in ("name", "function", "line")},
+        asked = {"agreed": True, "functions": [dict({k: v for k, v in e.items() if k in ("name", "function", "line")},
                                     status="unsupported", reason="") for e in mine]}
         hybrid(text, lang, asked, path, specs, name)
         if asked.get("backend_error"):

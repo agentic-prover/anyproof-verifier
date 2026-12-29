@@ -42,7 +42,7 @@ import signal
 import subprocess
 import tempfile
 
-from .. import procs, backends, langtest
+from .. import procs, backends, langtest, rust_builds
 from ..spec import _split_implies
 from . import verus
 from .verus import No
@@ -481,6 +481,7 @@ class Creusot(backends.Backend):
         whole = re.findall(r"^Proved \((.*)\)", out, re.M) == [path]
         return code == 0 and whole and not re.search(r"\u2718|^Error|proof failed|nproved", out, re.M), out
 
+    @rust_builds.with_own_copies
     def check(self, text, lang, func, spec, options):
         try:
             made = generate(text, func, spec)

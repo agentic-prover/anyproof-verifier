@@ -180,7 +180,7 @@ class Ultimate(backends.Backend):
     def java(self):
         """A Java 21, the version this release's wrapper insists on."""
         if not hasattr(self, "_java"):
-            self._java = None
+            found = None
             cands = [shutil.which("java")]
             for base in (os.environ.get("JAVA_HOME"), os.path.join(os.environ.get("ANYPROOF_TOOLS") or "", "jdk")):
                 if base:
@@ -193,8 +193,9 @@ class Ultimate(backends.Backend):
                 except (OSError, subprocess.TimeoutExpired):
                     continue
                 if re.search(r'version "21[."]', r.stdout + r.stderr):
-                    self._java = c
+                    found = c
                     break
+            self._java = found          # set once it is known: functions are asked about side by side
         return self._java
 
     def detect(self):

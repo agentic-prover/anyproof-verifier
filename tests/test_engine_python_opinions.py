@@ -68,6 +68,62 @@ def divides(a: int, b: int) -> int:
 '''
 
 
+FORMS_TEXT = '''
+def twice(n: int) -> tuple[int, int]:
+    def g(a: int) -> int:
+        return a + n
+    x, y = g(1), g(2)
+    return (x, y)
+
+
+def primes(n: int) -> list[int]:
+    def is_prime(k: int) -> bool:
+        if k < 2:
+            return False
+        for d in range(2, k):
+            if k % d == 0:
+                return False
+        return True
+    return [k for k in range(n) if is_prime(k)]
+
+
+def mean(a: int, b: int) -> float:
+    return (a + b) / 2
+
+
+def flat(xs: list[int]) -> int:
+    return sum(x * i for i, x in enumerate(xs) if i % 2 == 0)
+
+
+def low(x: float, y: float) -> float:
+    m = float('inf')
+    for v in [x, y]:
+        if v < m:
+            m = v
+    return m
+
+
+def pair(a: int, b: int) -> int:
+    return len({a, b} | {1})
+
+
+def half(n):
+    return n // 2
+
+
+def untyped(n: int) -> int:
+    return half(n) + half(n)
+
+
+def by(a: int) -> list[int]:
+    return sorted([a, 4], key=lambda v: v % 3)
+'''
+FORMS = [("twice", "result == (n + 1, n + 2)", None), ("twice", "result[0] != 6", lambda n: n == 5), ("primes", "len(result) != 3", lambda n: n == 6),
+         ("mean", "result * 2 == a + b", None), ("mean", "result != 2.5", lambda a, b: a + b == 5), ("flat", "result != 7", None), ("flat", "result != 8", lambda xs: xs[2] == 4),
+         ("low", "result <= x and result <= y", None), ("low", "result != 0.25", lambda x, y: min(x, y) == 0.25), ("pair", "1 <= result <= 3", None), ("pair", "result != 2", lambda a, b: len({a, b, 1}) == 2),
+         ("untyped", "result <= n", None), ("untyped", "result == n", lambda n: n % 2), ("by", "len(result) == 2", None), ("by", "result[0] == a", lambda a: a % 3 == 2)]
+
+
 def check(text):
     with tempfile.TemporaryDirectory() as d:
         Path(d, "m.py").write_text(text)
@@ -146,10 +202,48 @@ def never(a: int, b: int) -> int:
                     self.assertIn("no input meets them", str(got[n]))
 
     def test_what_is_not_printed(self):
-        for body in ("return int(n / 2)", "return n ** n", "return n << 1", "return len({n})", "return len(chr(n))", "return len('\u00e9')", "return [[n]][0][0]", "return f(n - 1) if n > 0 else 0",
-                     "if n > 0:\n        t = 1\n    return t", "x = 1\n    x = True\n    return n", "return n and 1", "return sum((n, 1))"):
+        for body in ("return round(n / 3, 1) > 0", "return sum([0.5, 0.25]) > 0", "return 1 << n", "return list({n, 1})[0]", "return [x for x in {n, 1}][0]", "return len(chr(n))", "return len('\u00e9')",
+                     "return [[n]][0][0]", "return f(n - 1) if n > 0 else 0", "if n > 0:\n        t = 1\n    return t", "x = 1\n    x = True\n    return n", "return n and 1", "return {n: 1}[n]",
+                     "return n / 2 // 1", "return int((n / 2) ** 2)", "return len(str(n / 2))", "return len(f'{n:>4}')", "xs = ['a', 'b']\n    xs[0] = 'long'\n    return len(xs)",
+                     "return max(1, 0.5) > 0", "def g(k: int) -> int:\n        return g(k)\n    return g(n)", "t = g(n)\n    def g(k: int) -> int:\n        return k\n    return t",
+                     "s = {1}\n    t = s\n    s |= {2}\n    return len(t)"):
             with self.subTest(body):
                 self.assertIsNone(self.ask("f", "# ensures: result >= 0\ndef f(n: int) -> int:\n    %s\n" % body))
+
+    def test_forms_written_out_as_loops(self):
+        for name, clause, fails in FORMS:
+            with self.subTest(name + ": " + clause):
+                text = FORMS_TEXT.replace("def %s(" % name, "# ensures: %s\ndef %s(" % (clause, name))
+                got = self.ask(name, text)
+                if fails is None:
+                    self.assertEqual(backends.named(got)["status"], "bounded_proof", got)
+                    continue
+                self.assertEqual(got["status"], "potential_counterexample", got)
+                self.assertTrue(fails(*got["failures"][0]["inputs"].values()), got)
+
+    def test_what_these_loops_compute(self):
+        """Without unknown inputs: the sort by two keys and backwards, the order of equal ones, and a set kept without repeats."""
+        text = "def f(xs: list[str]) -> list[str]:\n    return %s\n"
+        for form in ("sorted(xs, key=lambda s: (len(s), s))", "sorted(xs, key=len, reverse=True)", "[max(xs, key=len), min(xs, key=len)]", "sorted(set(xs))", "[a + b for a in xs for b in xs if a < b]", "[f'{i}{x}' for i, x in enumerate(xs)] * 2"):
+            with self.subTest(form):
+                code, xs = text % form, ["b", "", "ab", "a", "b"]
+                prog = esbmc_python.Program(code, "f", {"requires": [], "ensures": ["len(result) >= 0"]})
+                space = {}
+                exec(code, space)
+                line = prog.sample([xs], space["f"](xs[:]), [True])
+                said = esbmc_python.ask(line, ["--unwind", "40"], 60)
+                self.assertTrue((esbmc_python.violated(said[1], line) or "").startswith("assert not ap_same"), said[1][-600:])
+
+    def test_an_int_that_no_float_holds(self):
+        """2**53 + 1 has no double of its own, and the two languages round a quotient of such numbers differently."""
+        got = self.ask("f", "# ensures: result > 0.0\ndef f(n: int) -> float:\n    return (n * n + 1) / 3\n")
+        self.assertIn("from -10 up to 10", got["within"])
+
+    def test_a_division_by_zero_is_a_failure(self):
+        got = self.ask("f", "# ensures: result == result\ndef f(n: int) -> float:\n    return 1.0 / (n - 7)\n")
+        self.assertEqual((got["status"], got["failures"][0]["inputs"]), ("potential_counterexample", {"n": 7}))
+        got = self.ask("f", "# ensures: result == result\ndef f(x: float) -> float:\n    return 1.0 / x\n")      # too large for a double already near 0
+        self.assertEqual(got["status"], "inconclusive", got)
 
     def test_lists_and_strings(self):
         for name in ("doubled", "back"):

@@ -228,7 +228,7 @@ class VerusTool(unittest.TestCase):
         self.open("half_any", "was not proved")
 
     def test_contract_that_cannot_be_stated_is_not_checked(self):
-        for name in ("quot", "mutp"):       # division by a variable in a clause; a `mut` parameter
+        for name in ("quot",):       # division by a variable in a clause
             f = self.f[name]
             self.assertNotIn(f["status"], POSITIVE, name)
             self.assertNotEqual((f.get("backend") or {}).get("tool"), "verus", name)
@@ -268,7 +268,7 @@ class VerusRefusals(unittest.TestCase):
                      "x as f64 as i64", "let result = forall; 0"):
             self.none("fn f(x: i32) -> i64 { %s }\n" % body)
         for head in ("#[verifier::external_body]\nfn f(x: i32) -> i64", "#[inline]\nfn f(x: i32) -> i64",
-                     "unsafe fn f(x: i32) -> i64", "fn f<T>(x: i32) -> i64", "fn f(mut x: i32) -> i64",
+                     "unsafe fn f(x: i32) -> i64", "fn f<T>(x: i32) -> i64", "fn f(mut (x, y): (i32, i32)) -> i64",
                      "fn f(x: &i32) -> i64", "fn f(x: f64) -> i64", "fn f(x: i32, old: i32) -> i64",
                      "fn f(x: i32) -> Option<i64>", "const fn f(x: i32) -> i64"):
             self.none(head + " { 0 }\n")

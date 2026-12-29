@@ -137,6 +137,18 @@ needs the language's compiler or interpreter.
 | WebAssembly | none | Owi | own tester |
 | Zig | none | none | Zig built-in fuzzing |
 
+A check asks these without being told to, when they are installed:
+
+- Python: the own method, ESBMC, CrossHair and Hypothesis.
+- C: the own method, CBMC and Frama-C/WP. For what is still open: CPAchecker, then Ultimate Automizer.
+- C++: the own method and ESBMC.
+- Java: the own method and JBMC. For what is still open: OpenJML.
+- Rust: the own method and Kani. For what is still open: Flux, Verus, then Creusot.
+- Dafny, Lean 4, Move and Solidity: the tool of the language.
+
+The later ones take up to 40 seconds for a function, so they do not run right after an edit, only in a check that you or the agent
+start. Every other tool runs when it is named (`--backend NAME`).
+
 Three more tools only look for failures: Gillian (C), Symbolic PathFinder (Java) and Mythril (Solidity). They miss some failures,
 so when they find nothing, that is no evidence. A failure they suggest counts after AnyProof has run the real function on it.
 

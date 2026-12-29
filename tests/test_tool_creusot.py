@@ -256,7 +256,7 @@ class CreusotRefusals(unittest.TestCase):
             self.none("fn f(x: i32) -> i64 { %s }\n" % body)
         for head in ("#[trusted]\nfn f(x: i32) -> i64", "#[logic]\nfn f(x: i32) -> i64", "#[ensures(true)]\nfn f(x: i32) -> i64",
                      "#[check(ghost)]\nfn f(x: i32) -> i64", "unsafe fn f(x: i32) -> i64", "fn f<T>(x: i32) -> i64",
-                     "fn f(mut x: i32) -> i64", "fn f(x: f64) -> i64", "fn f(x: Int) -> i64", "fn f(x: i32) -> Option<i64>"):
+                     "fn f(mut (x, y): (i32, i32)) -> i64", "fn f(x: f64) -> i64", "fn f(x: Int) -> i64", "fn f(x: i32) -> Option<i64>"):
             self.none(head + " { 0 }\n")
         # the same names with another meaning in the user's file
         for item in ("type i32 = i64;", "struct Vec<T>(T);", "use std::num::Wrapping as i32;", "use other::*;", "use other::Vec;",

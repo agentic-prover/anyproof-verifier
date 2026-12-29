@@ -45,7 +45,7 @@ import shutil
 import subprocess
 import tempfile
 
-from .. import procs, backends, langtest
+from .. import procs, backends, langtest, rust_builds
 from ..spec import _split_implies
 from . import verus
 from .creusot import same_types
@@ -391,6 +391,7 @@ class Flux(backends.Backend):
             self._sound = (key, code != 0 and all(k in hit for k in range(FIRST_ROW, len(rows) + 1)))
         return self._sound[1]
 
+    @rust_builds.with_own_copies
     def check(self, text, lang, func, spec, options):
         try:
             made = generate(text, func, spec)

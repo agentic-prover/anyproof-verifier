@@ -39,7 +39,7 @@ import shutil
 import subprocess
 import tempfile
 
-from .. import procs, backends, langtest
+from .. import procs, backends, langtest, rust_builds
 from ..spec import _split_implies
 
 SECONDS = 120
@@ -631,6 +631,7 @@ class Verus(backends.Backend):
         return [exe, "unit.rs", "--no-cheating", "--output-json", "--error-format=json", "--num-threads", "2",
                 "--multiple-errors", "4"]
 
+    @rust_builds.with_own_copies
     def check(self, text, lang, func, spec, options):
         try:
             made = generate(text, func, spec)

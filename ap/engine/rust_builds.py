@@ -469,3 +469,43 @@ def harmless(text):
                 marks = []
             todo.append(c)
     return seen == sum(1 for x in predicates(text) if re.search(r"\bkani\b", x[2]))
+
+
+def own_copies(text, name):
+    """The text with `mut x: T` parameters of `fn name` written as `x: T` and a first statement `let mut x: T = x;`, on the same
+    lines. In Rust the two mean the same; several verifiers take only the second. Unchanged when there is none or it is not plain."""
+    seen = mask(text)
+    heads = [m for m in re.finditer(r"\bfn\s+%s\s*\(" % re.escape(name), seen)]
+    if len(heads) != 1:
+        return text
+    start = at = heads[0].end()
+    depth, starts = 1, [start]
+    while at < len(seen) and depth:
+        depth += {"(": 1, "[": 1, "<": 1, ")": -1, "]": -1, ">": 0 if seen[at - 1] == "-" else -1}.get(seen[at], 0)
+        if seen[at] == "," and depth == 1:
+            starts.append(at + 1)
+        at += 1
+    close, opened = at - 1, seen.find("{", at)
+    if depth or opened < 0 or ";" in seen[close:opened]:
+        return text
+    lets, out = [], list(text)
+    for a, b in zip(starts, starts[1:] + [close + 1]):
+        m = re.match(r"\s*(mut\s+)(\w+)\s*:\s*([\w<> \[\]]+?)\s*$", seen[a:b - 1])
+        if m:
+            lets.append(" let mut %s: %s = %s;" % (m[2], m[3], m[2]))
+            for i in range(a + m.start(1), a + m.end(1)):
+                out[i] = " " if out[i] != "\n" else "\n"
+        elif re.match(r"\s*mut\b", seen[a:b - 1]):
+            return text
+    return "".join(out[:opened + 1]) + "".join(lets) + "".join(out[opened + 1:]) if lets else text
+
+
+def with_own_copies(check):
+    """For the `check` of a verifier that refuses `mut` parameters: it gets `own_copies`, and its answer says so."""
+    def run(self, text, lang, func, spec, options):
+        given = own_copies(text, func)
+        res = check(self, given, lang, func, spec, options)
+        if res and given != text:
+            res["reason"] = str(res.get("reason") or "").replace("copied unchanged", "copied with each `mut` parameter as a local variable of the same name")
+        return res
+    return run

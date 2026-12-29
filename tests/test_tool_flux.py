@@ -278,7 +278,7 @@ class FluxRefusals(unittest.TestCase):
         for head in ("#[flux::trusted]\nfn f(x: i32) -> i64", "#[flux_rs::ignore]\nfn f(x: i32) -> i64",
                      "#[flux::sig(fn(i32) -> i64{v: v == 7})]\nfn f(x: i32) -> i64",
                      "#[flux::opts(check_overflow = \"none\")]\nfn f(x: i32) -> i64", "unsafe fn f(x: i32) -> i64",
-                     "fn f<T>(x: i32) -> i64", "fn f(mut x: i32) -> i64", "fn f(a: &mut Vec<i32>) -> i64",
+                     "fn f<T>(x: i32) -> i64", "fn f(mut (x, y): (i32, i32)) -> i64", "fn f(a: &mut Vec<i32>) -> i64",
                      "fn f(x: f64) -> i64", "fn f(x: i32) -> Option<i64>", "fn f(x: i32) -> Vec<i64>"):
             self.none(head + " { 0 }\n")
         # the same names with another meaning in the user's file
