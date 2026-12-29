@@ -1082,6 +1082,11 @@ NOT_ASKED = object()
 AHEAD = {}      # answers being worked out side by side while one file is checked: {question: future}
 
 
+def limited(lang, res):
+    """A proof for some inputs only. For Python the other tools are asked as well: a failure may lie outside its limits."""
+    return lang == "python" and res["status"] == "bounded_no_violation" and bool(res.get("within"))
+
+
 def _question(b, name, spec, asked):
     return b.name, name, repr(spec), repr(sorted(asked.items(), key=repr))
 
@@ -1110,7 +1115,7 @@ def side_by_side(text, lang, report, specs, chosen, options, jobs):
                 future.set_exception(e)
                 continue
             future.set_result(got)
-            if got is not None and got["status"] != "inconclusive":
+            if got is not None and got["status"] != "inconclusive" and not limited(lang, got):
                 break
         for _, future in waiting:
             if not future.done():
@@ -1175,7 +1180,7 @@ def assist(text, lang, report, chosen="auto", options=None):
     for entry in report["functions"]:
         if entry["status"] not in UNDECIDED or entry.get("engine_note"):
             continue        # a contract written for another tool is never checked without it
-        kept = state.reason(text, lang, entry["name"])
+        kept, bounded = state.reason(text, lang, entry["name"]), False
         for b, version in tools:
             asked = dict(options or {}, line=entry.get("line"))
             if kept and b.method != TESTING:
@@ -1203,13 +1208,18 @@ def assist(text, lang, report, chosen="auto", options=None):
                 why = state.unset(text, lang, entry["name"])
                 if why:
                     res = {"status": "inconclusive", "reason": "%s found nothing wrong, but %s" % (b.name, why)}
+            if bounded and res["status"] not in ("potential_counterexample", "tool_proved"):
+                continue
             entry["backend"] = {"tool": b.name, "version": version, "method": b.method, "trust": b.trust, **res}
             if res["status"] != "inconclusive":
-                entry["engine_status"] = entry["status"]
-                entry["engine_reason"] = entry.get("reason")
+                if not bounded:
+                    entry["engine_status"] = entry["status"]
+                    entry["engine_reason"] = entry.get("reason")
                 entry["status"] = res["status"]
                 entry["reason"] = res.get("reason", "")
-                break
+                bounded = limited(lang, res)
+                if not bounded:
+                    break
     for entry in report["functions"]:       # one place for every route by which a tool's result comes in
         b = entry.get("backend") or {}
         if entry["status"] == b.get("status") == "bounded_no_violation" and b.get("within"):

@@ -441,6 +441,8 @@ def second_opinion(text, lang, report, path, specs, chosen="auto", every=False):
             e.update({k: v for k, v in other.items() if k not in ("name", "function", "line")})
             e["disagreement"] = ("AnyProof's own method had called this proved; %s found an input on which the real function "
                                  "fails. This is a fault in AnyProof: please report it" % b.get("tool"))
+        elif other["status"] == "bounded_proof" and e["status"] == "partly_proved" and b.get("within"):
+            e["reason"] = "%s. All clauses together have a BOUNDED proof by %s, only for: %s" % (str(e.get("reason") or "").rstrip("."), b.get("tool"), b["within"])
         elif other["status"] == "potential_counterexample":
             e["disagreement"] = "%s reports a possible failure" % b.get("tool")
             e["status"], e["own_reason"] = "inconclusive", e.get("reason")

@@ -106,7 +106,8 @@ class Esbmc(unittest.TestCase):
     def test_loops(self):
         self.assertEqual(self.ask("halves")["status"], "tool_proved")
         got = self.ask("capped")            # needs its written invariant, which is checked
-        self.assertEqual(self.ask("capped", LOOPS.replace("t <= 9\n    # inv", "t <= 8\n    # inv"))["status"], "inconclusive")
+        few = self.ask("capped", LOOPS.replace("t <= 9\n    # inv", "t <= 8\n    # inv"))      # without it only for small numbers
+        self.assertIn("from -10 up to 10", few.get("within", few))
         self.assertEqual(got["status"], "bounded_no_violation")
         self.assertIn("2147483647", backends.named(got)["reason"])
         self.assertEqual(backends.named(got)["status"], "bounded_proof")
@@ -145,10 +146,101 @@ def never(a: int, b: int) -> int:
                     self.assertIn("no input meets them", str(got[n]))
 
     def test_what_is_not_printed(self):
-        for body in ("return int(n / 2)", "return n ** 2", "return n << 1", "return len(str(n))", "return f(n - 1) if n > 0 else 0",
-                     "if n > 0:\n        t = 1\n    return t", "x = 1\n    x = True\n    return n", "return n and 1", "return sum([n])"):
+        for body in ("return int(n / 2)", "return n ** n", "return n << 1", "return len({n})", "return len(chr(n))", "return len('\u00e9')", "return [[n]][0][0]", "return f(n - 1) if n > 0 else 0",
+                     "if n > 0:\n        t = 1\n    return t", "x = 1\n    x = True\n    return n", "return n and 1", "return sum((n, 1))"):
             with self.subTest(body):
                 self.assertIsNone(self.ask("f", "# ensures: result >= 0\ndef f(n: int) -> int:\n    %s\n" % body))
+
+    def test_lists_and_strings(self):
+        for name in ("doubled", "back"):
+            with self.subTest(name):
+                got = backends.named(self.ask(name, SEQUENCES))
+                self.assertEqual(got["status"], "bounded_proof", got)
+                self.assertRegex(got["reason"], "lists of up to 4 elements" if name == "doubled" else "texts of up to 4 plain ASCII characters")
+
+    def test_failures_with_lists_and_strings(self):
+        for name, fails in (("trims", lambda s: s.strip() != s), ("sneaky", lambda xs: len(xs) == 3 and xs[1] != 0)):
+            with self.subTest(name):
+                got = self.ask(name, SEQUENCES)
+                self.assertEqual(got["status"], "potential_counterexample", got)
+                self.assertTrue(fails(*got["failures"][0]["inputs"].values()), got)
+
+    def test_long_ones_are_not_covered_and_that_is_said(self):
+        got = self.ask("only_short", SEQUENCES)     # false from the fifth element on
+        self.assertEqual(backends.named(got)["status"], "bounded_proof")
+        self.assertIn("up to 4 elements", got["within"])
+
+    def test_a_failure_outside_the_limits_is_still_looked_for(self):
+        """A proof for lists of up to 4 elements does not end the search: a tool that finds the longer list is still asked."""
+        report = {"functions": [{"name": "only_short", "line": 1, "status": "inconclusive", "reason": "left open"}], "specs": project.source_specs(SEQUENCES, "python")}
+        got = backends.assist(SEQUENCES, "python", report)["functions"][0]
+        self.assertEqual(got["status"], "potential_counterexample", got)
+        self.assertGreater(len(got["backend"]["failures"][0]["inputs"]["xs"]), 4)
+        self.assertEqual(got["engine_status"], "inconclusive")
+
+    def test_what_our_own_method_only_tested(self):
+        got = check("\n\n".join(p for p in SEQUENCES.split("\n\n\n") if "def back" in p))["back"]
+        self.assertEqual(got["status"], "partly_proved", got)
+        self.assertIn("BOUNDED proof by esbmc-python, only for: texts of up to 4 plain ASCII characters", got["reason"])
+
+    def test_a_proof_needs_the_same_results_as_python(self):
+        """What ESBMC 9.0.0 reads differently from Python is printed in another way; were it not, the proof would not be used."""
+        with mock.patch.object(esbmc_python.Expr, "via", in_place):
+            got = self.ask("shorter", SEQUENCES)
+        self.assertEqual(got["status"], "inconclusive", got)
+        self.assertIn("does not compute what Python computes", got["reason"])
+        self.assertEqual(self.ask("shorter", SEQUENCES)["status"], "potential_counterexample")
+
+    def test_a_called_function_that_changes_its_argument(self):
+        text = "def g(xs: list[int]) -> int:\n    %s.append(1)\n    return 1\n\n\n# ensures: result >= 0\ndef f(xs: list[int]) -> int:\n    return g(xs) + len(xs)\n"
+        self.assertIsNone(self.ask("f", text % "xs"))
+        self.assertIsNone(self.ask("f", text.replace("    %s", "    ys = xs\n    %s") % "ys"))
+        self.assertIsNotNone(self.ask("f", text.replace("    %s", "    ys = xs[:]\n    %s") % "ys"))
+
+
+def in_place(self, form, ret, *args):
+    self.unit.rich = True
+    return form.format(*[t for t, _ in args]), ret
+
+
+SEQUENCES = """
+# ensures: len(result) == len(xs) and all(result[i] == 2 * xs[i] for i in range(len(xs)))
+def doubled(xs: list[int]) -> list[int]:
+    out = []
+    for x in xs:
+        out.append(x * 2)
+    return out
+
+
+# ensures: result == s[::-1]
+def back(s: str) -> str:
+    out = ""
+    for c in s:
+        out = c + out
+    return out
+
+
+# ensures: result == s
+def trims(s: str) -> str:
+    return s.strip()
+
+
+# ensures: xs == old(xs)
+def sneaky(xs: list[int]) -> int:
+    if len(xs) == 3:
+        xs[1] = 0
+    return len(xs)
+
+
+# ensures: result < 5
+def only_short(xs: list[int]) -> int:
+    return len(xs)
+
+
+# ensures: not result
+def shorter(s: str) -> bool:
+    return len(s.strip()) > -3
+"""
 
 
 if __name__ == "__main__":
