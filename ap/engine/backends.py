@@ -18,6 +18,8 @@ at run time, and bound by three rules:
 The built-in engine runs first. A backend is consulted for functions the
 engine could not decide, and as an independent second opinion.
 """
+import contextlib
+import copy
 import json
 import os
 import re
@@ -1056,7 +1058,7 @@ def active(lang, chosen=None):
     _plugins()
     out = []
     for b in REGISTRY:
-        if lang not in b.langs or not b.adapter or b.executes_code and chosen != b.name:
+        if lang not in b.langs or not b.adapter or b.executes_code and chosen != b.name and not getattr(b, "same_gate", False):
             continue
         if getattr(b, "on_request", False) and chosen != b.name:
             continue        # a plug-in tool runs when the agent or the project's configuration names it
@@ -1074,6 +1076,68 @@ def active(lang, chosen=None):
 
 
 UNDECIDED = {"unsupported", "inconclusive"}
+
+
+NOT_ASKED = object()
+AHEAD = {}      # answers being worked out side by side while one file is checked: {question: future}
+
+
+def _question(b, name, spec, asked):
+    return b.name, name, repr(spec), repr(sorted(asked.items(), key=repr))
+
+
+def _answer(b, text, lang, name, spec, asked):
+    ahead = AHEAD.get(_question(b, name, spec, asked))
+    got = ahead.result() if ahead else NOT_ASKED
+    return b.check(text, lang, name, spec, asked) if got is NOT_ASKED else copy.deepcopy(got)
+
+
+@contextlib.contextmanager
+def side_by_side(text, lang, report, specs, chosen, options, jobs):
+    """While this holds, `assist` finds the answers of the installed tools about this file already asked for, `jobs` at a time.
+    It only saves waiting: the questions are the ones `assist` asks, and it alone decides what an answer means."""
+    from concurrent.futures import Future, ThreadPoolExecutor
+    from . import names
+    tools = sorted((b for b, _ in active(lang, chosen) if not hasattr(b, "assist_file") and not getattr(b, "whole_file", False)),
+                   key=lambda b: getattr(b, "turn", 1))
+
+    def in_turn(name, spec, asked, waiting):
+        """An open function: the first tool with an answer is enough, as in `assist`."""
+        for b, future in waiting:
+            try:
+                got = b.check(text, lang, name, spec, asked)
+            except Exception as e:
+                future.set_exception(e)
+                continue
+            future.set_result(got)
+            if got is not None and got["status"] != "inconclusive":
+                break
+        for _, future in waiting:
+            if not future.done():
+                future.set_result(NOT_ASKED)
+    if os.environ.get("ANYPROOF_QUICK"):
+        options = dict({"timeout": 10}, **options)
+    if report.get("error") or not tools or names.reason(text, lang, options.get("path")):
+        yield
+        return
+    pool = ThreadPoolExecutor(max(1, jobs))
+    try:
+        for e in report["functions"]:
+            if e["status"] == "counterexample_confirmed" or e.get("engine_note") or state.reason(text, lang, e["name"]):
+                continue
+            asked = dict(options, line=e.get("line"))
+            spec = specs.get(e["name"])
+            if e["status"] in ("paths_proved", "partly_proved"):        # a proof of our own is put to every tool
+                for b in tools:
+                    AHEAD[_question(b, e["name"], spec, asked)] = pool.submit(b.check, text, lang, e["name"], spec, asked)
+                continue
+            waiting = [(b, Future()) for b in tools]
+            AHEAD.update((_question(b, e["name"], spec, asked), future) for b, future in waiting)
+            pool.submit(in_turn, e["name"], spec, asked, waiting)
+        yield
+    finally:                # nothing waits any more, so what has not begun need not begin
+        AHEAD.clear()
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def assist(text, lang, report, chosen="auto", options=None):
@@ -1106,7 +1170,8 @@ def assist(text, lang, report, chosen="auto", options=None):
             b.assist_file(text, lang, shown, version, options or {})
             report.update((k, v) for k, v in shown.items() if k != "functions")
             report["functions"] += shown["functions"][had:]
-    tools = [(b, v) for b, v in tools if not hasattr(b, "assist_file")]
+    # the first answer counts, so one that can prove is asked before one that can only search
+    tools = sorted(((b, v) for b, v in tools if not hasattr(b, "assist_file")), key=lambda t: getattr(t[0], "turn", 1))
     for entry in report["functions"]:
         if entry["status"] not in UNDECIDED or entry.get("engine_note"):
             continue        # a contract written for another tool is never checked without it
@@ -1119,17 +1184,18 @@ def assist(text, lang, report, chosen="auto", options=None):
                         text, lang, entry["name"], kept=False):
                     continue
                 asked = dict(asked, in_project=True)
-            res = b.check(text, lang, entry["name"], specs.get(entry["name"]), asked)
+            res = _answer(b, text, lang, entry["name"], specs.get(entry["name"]), asked)
             if res is None:
                 continue
             if b.method == FINDER and res["status"] not in ("potential_counterexample", "inconclusive"):
                 res = nothing_found(b.name)         # whatever the adapter says: a finder never gives a positive result
             spec = specs.get(entry["name"]) or {}
-            if res["status"] == "tool_proved" and spec.get("requires"):
+            whole = ("tool_proved", "bounded_no_violation") if lang == "python" and res.get("within") else ("tool_proved",)
+            if res["status"] in whole and spec.get("requires"):
                 # a proof under requires clauses that no input meets says nothing about the code: ask the
                 # same tool to prove an impossible result; if it can, the contract is never exercised
                 absurd = b.check(text, lang, entry["name"], dict(spec, ensures=["1 == 0"]), asked)
-                if absurd and absurd.get("status") == "tool_proved":
+                if absurd and absurd.get("status") in whole:
                     res = {"status": "inconclusive", "reason":
                            "%s proves any result under these requires clauses: no input meets them (or the "
                            "function never returns), so the proof says nothing about the code" % b.name}

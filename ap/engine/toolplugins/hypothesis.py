@@ -274,6 +274,7 @@ main()
 class Hypothesis(backends.Backend):
     name, langs, method, adapter = "hypothesis", ("python",), backends.TESTING, True
     executes_code = True
+    same_gate, on_request = True, False     # it runs only what AnyProof's own method runs as well, so it is asked by default
     trust = ("generated inputs only: Hypothesis's strategies for the declared parameter types (finite floats, "
              "short strings and containers), the requires clauses used as a filter, and the contract's clauses "
              "evaluated as Python on what the real function did; a passing run says nothing about other inputs")

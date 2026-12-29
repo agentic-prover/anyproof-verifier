@@ -2,6 +2,7 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from ap.engine import project
 
@@ -10,7 +11,8 @@ def status(body, ensures):
     with tempfile.TemporaryDirectory() as d:
         with open(os.path.join(d, "a.py"), "w") as fh:
             fh.write("# ensures: %s\ndef f(n: int) -> int:\n%s" % (ensures, body))
-        return project.check_file(d, "a.py")["functions"][0]["status"]
+        with mock.patch.dict(os.environ, ANYPROOF_IN_PLACE="0"):        # what AnyProof's own method accepts
+            return project.check_file(d, "a.py")["functions"][0]["status"]
 
 
 TRY = "    try:\n        %s\n    except FileNotFoundError:\n        return 1\n    except OSError:\n        return 0\n"

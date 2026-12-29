@@ -159,6 +159,7 @@ def strategy_code():
 
 class Harvest(plain.Hypothesis):
     """A tool that only makes inputs: `explore` is its program, `label` its name in sentences."""
+    same_gate, on_request = False, True     # these do what Hypothesis or CrossHair already did: only when named
     folder = label = explore = None
     EXAMPLES, SECONDS, EACH, SPARE = 200, 30.0, 1.0, 45
 

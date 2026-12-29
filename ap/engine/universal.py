@@ -2051,7 +2051,9 @@ def gate_once(text, name, foreign, needs, names, running, cut, wires):
 
     def refuse(e, at):
         """Refused, with the part of a class through which the function reaches what is refused, if there is one."""
-        while at is not None:
+        seen = set()
+        while at is not None and at not in seen:        # functions that call each other mention each other
+            seen.add(at)
             if "." in at and at != name:
                 e.part = at
                 break

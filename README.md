@@ -125,7 +125,7 @@ needs the language's compiler or interpreter.
 | Objective-C | none | none | own tester |
 | OCaml | none | none | Crowbar, Monolith, QCheck |
 | PHP | none | none | Eris, PHP-Fuzzer |
-| Python | own method, Nagini | CrossHair | Atheris, deal, Hypothesis, hypothesis-crosshair |
+| Python | own method, Nagini | CrossHair, ESBMC | Atheris, deal, Hypothesis, hypothesis-crosshair |
 | R | none | none | hedgehog, quickcheck |
 | Ruby | none | none | own tester |
 | Rust | own method, Creusot, Flux, Prusti, Verus | Kani | afl.rs, bolero, cargo-fuzz, proptest, quickcheck |
@@ -142,8 +142,9 @@ so when they find nothing, that is no evidence. A failure they suggest counts af
 
 ## Limits
 
-- Checking runs the functions of your project. Use it on code you trust. Functions that visibly use files, the network or the clock
-  are refused, but this is not a sandbox.
+- Checking runs the functions of your project, and for Python it also imports their files with Hypothesis when it is installed
+  (`ANYPROOF_IN_PLACE=0` turns that off). Use it on code you trust. Functions that visibly use files, the network or other programs
+  are not run, and such an action stops the run, but this is not a sandbox.
 - Most real functions are not proved yet. Objects, imports and library calls often lead to "not analysed".
 - Unless a result says otherwise, it covers calls that return. An endless loop is not excluded.
 - Concurrency and timing are not covered.

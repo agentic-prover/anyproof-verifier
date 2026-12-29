@@ -106,8 +106,8 @@ class HypothesisTool(unittest.TestCase):
         self.assertTrue(b.detect().startswith("hypothesis "))
         self.assertNotIn("error", self.report)
         self.assertEqual(self.report.get("chosen_method"), "hypothesis")
-        # it runs the project's code, so it is never used unless chosen
-        self.assertNotIn("hypothesis", [x.name for x, _ in backends.active("python", "auto")])
+        # it runs only what AnyProof's own method would run too, so it is asked by default
+        self.assertIn("hypothesis", [x.name for x, _ in backends.active("python", "auto")])
 
     def test_correct_function_is_tested_not_proved(self):
         f = self.f["total_of_many"]         # AnyProof's own tester builds no dict this large

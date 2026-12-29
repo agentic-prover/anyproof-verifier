@@ -451,11 +451,12 @@ def call_inputs(row, name, params):
 class CrossHair(Backend):
     name, langs, method, adapter = "crosshair", ("python",), BOUNDED, True
     executes_code = True
+    same_gate, on_request = True, False     # it runs only what AnyProof's own method runs as well, so it is asked by default
     trust = ("CrossHair's symbolic execution of the real Python function and its SMT solver; a search over paths "
              "within a time limit, so absence of a violation is not a proof; the contract as restated in Python "
              "by AnyProof")
     install = "pip install crosshair-tool"
-    SECONDS = 10                # CPU seconds for each of the two conditions (--per_condition_timeout)
+    SECONDS = 5                 # CPU seconds for each of the two conditions (--per_condition_timeout)
 
     def command(self):
         """How CrossHair is started: as a module of this Python when it is installed here (the
@@ -489,6 +490,8 @@ class CrossHair(Backend):
 
     def seconds(self, options):
         try:
+            if os.environ.get("ANYPROOF_QUICK"):
+                return 2
             return max(1, int(options.get("timeout") or os.environ.get("ANYPROOF_CROSSHAIR_SECONDS") or self.SECONDS))
         except (TypeError, ValueError):
             return self.SECONDS

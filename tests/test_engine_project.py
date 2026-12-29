@@ -279,11 +279,15 @@ class OneMethod(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             shutil.copytree(src, Path(d, "p"))
             root = Path(d, "p")
-            got = {f["name"]: f for f in project.check_file(root, "app/core.py")["functions"]}
+            with mock.patch.dict(os.environ, ANYPROOF_IN_PLACE="0"):
+                got = {f["name"]: f for f in project.check_file(root, "app/core.py")["functions"]}
             self.assertEqual({n: f["status"] for n, f in got.items()}, {
                 "percent": "paths_proved", "half_percent": "paths_proved", "share": "counterexample_confirmed",
                 "log": "unsupported", "place": "unsupported"})
             self.assertIn("earlier calls", got["log"]["reason"])
+            # Hypothesis runs those two in their own project; that is testing and is called so
+            placed = {f["name"]: f["status"] for f in project.check_file(root, "app/core.py", fresh=True)["functions"]}
+            self.assertEqual((placed["log"], placed["place"], placed["percent"]), ("tested_no_violation", "tested_no_violation", "paths_proved"))
             self.assertEqual(project.check_file(root, "flat/main.py")["functions"][0]["status"], "paths_proved")
             # A stored result is not reused once a file it imports changes.
             self.assertTrue(project.check_file(root, "flat/main.py").get("reused"))

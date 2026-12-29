@@ -13,6 +13,7 @@ A function with no contract is still checked for runtime failures and
 termination. A stored result is only ever reused for byte-identical input.
 """
 import concurrent.futures
+import contextlib
 import hashlib
 import json
 import os
@@ -415,19 +416,27 @@ def second_opinion(text, lang, report, path, specs, chosen="auto", every=False):
     invariants are put to them, the part of the method with the most to go wrong."""
     mine = [e for e in report.get("functions", []) if e["status"] in ("paths_proved", "partly_proved")
             and (every or str(e.get("reason") or "").startswith(LOOPS_CUT))]
-    tools = [b for b, _ in backends.active(lang, chosen) if b.method != backends.TESTING] if mine else []
+    # Python has no compiler to ask, so there each tool is asked, a tester too: it finds in half a second what 0.9.2 had "proved"
+    each = lang == "python"
+    tools = [b for b, _ in backends.active(lang, chosen) if each or b.method != backends.TESTING] if mine else []
     if not tools or report.get("error"):
         return report
-    asked = {"functions": [dict({k: v for k, v in e.items() if k in ("name", "function", "line")},
-                                status="unsupported", reason="") for e in mine]}
-    hybrid(text, lang, asked, path, specs, chosen)
-    if asked.get("backend_error"):
-        report["second_opinion_error"] = asked["backend_error"]
-    for e, other in zip(mine, asked["functions"]):
+    pairs = []
+    for name in [b.name for b in tools] if each else [chosen]:
+        asked = {"functions": [dict({k: v for k, v in e.items() if k in ("name", "function", "line")},
+                                    status="unsupported", reason="") for e in mine]}
+        hybrid(text, lang, asked, path, specs, name)
+        if asked.get("backend_error"):
+            report["second_opinion_error"] = asked["backend_error"]
+        pairs += zip(mine, asked["functions"])
+    for e, other in pairs:
         b = other.get("backend") or {}
-        if not b or b.get("method") == backends.TESTING:
+        if not b or b.get("method") == backends.TESTING and not each or e["status"] == "counterexample_confirmed":
             continue
-        e["second_opinion"] = {"tool": b.get("tool"), "version": b.get("version"), "status": other["status"]}
+        said = {"tool": b.get("tool"), "version": b.get("version"), "status": b.get("status") if other["status"] in ("unsupported", "inconclusive") else other["status"]}
+        e.setdefault("second_opinion", said)
+        if each:
+            e.setdefault("second_opinions", []).append(said)
         if other["status"] == "counterexample_confirmed":
             e.update({k: v for k, v in other.items() if k not in ("name", "function", "line")})
             e["disagreement"] = ("AnyProof's own method had called this proved; %s found an input on which the real function "
@@ -648,13 +657,21 @@ def check_file(root, name, timeout_ms=4000, fresh=False, extra=None, backend="au
         report["chosen_method"], report["chosen_by"] = one_tool or backend, chosen_by
     procs.UNTIL[0] = float(until) if until else None
     try:
-        if single and backend not in ("traced", "tested") and not report.get("internal_error"):
+        ask = lang == "python" and mixed and not report.get("internal_error")
+        with backends.side_by_side(text, lang, report, specs, one_tool or "auto", {"path": str(path)}, function_jobs()) if ask else contextlib.nullcontext():
+            if single and backend not in ("traced", "tested") and not report.get("internal_error"):
+                try:
+                    second_opinion(text, lang, report, path, specs, one_tool or "auto", every=mixed)
+                except Exception as e:      # a tool's fault is no evidence either way
+                    report["second_opinion_error"] = "%s: %s" % (type(e).__name__, str(e)[:160])
+            if mixed and not report.get("internal_error"):
+                hybrid(text, lang, report, path, specs, one_tool or "auto")
+        if lang == "python" and backend not in ("traced", "tested", "engine") and single and not report.get("internal_error"):
+            from . import in_place
             try:
-                second_opinion(text, lang, report, path, specs, one_tool or "auto", every=mixed)
-            except Exception as e:      # a tool's fault is no evidence either way
-                report["second_opinion_error"] = "%s: %s" % (type(e).__name__, str(e)[:160])
-        if mixed and not report.get("internal_error"):
-            hybrid(text, lang, report, path, specs, one_tool or "auto")
+                in_place.annotate(text, report, str(path), specs)
+            except Exception as e:
+                report["in_place"] = "%s: %s" % (type(e).__name__, str(e)[:160])
     finally:
         procs.UNTIL[0] = None
     report["specs"] = written           # shown, stored and locked as the person wrote it
