@@ -23,7 +23,7 @@ def python(text, name, spec, source=None, wanted=200, seconds=6.0, given=None, g
         # the same gate as for tracing: nothing that reads files, the network, the clock or
         # random numbers is run on generated inputs
         reduced = universal.gate_python(text, name, universal.local_imports(ast.parse(text), source) if source else None, set(),
-                                         running=True)
+                                         running=True, wires=True)
         if any(isinstance(n, ast.Name) and n.id in universal.INJECTED["pathlib"] for n in ast.walk(ast.parse(reduced))):
             return {"skipped": "a function that uses paths is not run on generated inputs, because it could touch files"}
         orders = 4 if given is None and names.set_order(reduced) else 1      # each run of Python orders a set anew
@@ -49,7 +49,7 @@ def python(text, name, spec, source=None, wanted=200, seconds=6.0, given=None, g
                         got = json.loads(x)
                     except ValueError:
                         continue            # printed by the function under test
-                    if isinstance(got, dict) and set(got) == {"ran", "tried", "slow", "big", "odd", "unread", "failure"}:
+                    if isinstance(got, dict) and set(got) - {"outside", "left"} == {"ran", "tried", "slow", "big", "odd", "unread", "failure"}:
                         return dict(got, slow=got["slow"] + 1)
                 return {"skipped": "a test run did not finish"}
             if r.returncode != 0 or not r.stdout.strip() or json.loads(r.stdout.strip().split("\n")[-1]).get("failure"):
@@ -119,6 +119,10 @@ def add(result, text, lang, name, spec, source=None, got=None):
     if got.get("big") and not got.get("failure"):
         why = "%s. %d generated input%s asked for more memory than there is; that is not counted as a failure" % (
             why.rstrip("."), got["big"], "s" if got["big"] > 1 else "")
+    if got.get("outside") and got.get("ran") and not got.get("failure"):
+        why = "%s. %d more generated inputs lead into a part of the code that is not analysed, and say nothing" % (why.rstrip("."), got["outside"])
+    if got.get("left") and got.get("ran") and not got.get("failure"):
+        why = "%s. In the generated calls %s stayed at the default or empty" % (why.rstrip("."), ", ".join(got["left"]))
     if partly and not got.get("failure"):
         # still partly proved: a test adds no proof, and the answer says which clauses were not even tested
         left, ran = result.get("unchecked_clauses") or [], got.get("ran") or 0

@@ -7,12 +7,14 @@ clause or an undeclared exception on such an input is a real failure. Passing is
 
 Usage: py_test.py FILE FUNCTION SPEC_JSON [N] [SECONDS]; prints one JSON object.
 """
+import abc
 import ast
 import collections.abc
 import copy
 import dataclasses
 import datetime
 import enum
+import inspect
 import json
 import os
 import random
@@ -27,7 +29,7 @@ import typing
 # the names that the gate accepts and takes out of the file (universal.INJECTED), except paths
 SUPPLIED = dict({n: getattr(typing, n) for n in (
     "Dict", "List", "Optional", "Tuple", "Set", "FrozenSet", "Any", "Union", "Sequence", "Iterable", "Mapping",
-    "Callable", "Iterator", "TypeVar", "Literal", "MutableSequence", "MutableMapping", "AbstractSet", "Collection", "Final")}, dataclass=dataclasses.dataclass, field=dataclasses.field, date=datetime.date,
+    "Callable", "Iterator", "TypeVar", "Literal", "MutableSequence", "MutableMapping", "AbstractSet", "Collection", "Final")}, dataclass=dataclasses.dataclass, field=dataclasses.field, ABC=abc.ABC, abstractmethod=abc.abstractmethod, date=datetime.date,
     datetime=datetime.datetime, timedelta=datetime.timedelta)
 # a parameter of one of these types is given the plain built-in one: a list is a Sequence, a dict is a Mapping
 LISTS = (collections.abc.Sequence, collections.abc.MutableSequence, collections.abc.Iterable, collections.abc.Collection)
@@ -157,10 +159,19 @@ def build(t, rng, pool, depth):
         return t()
     code, hints = init.__code__, typing.get_type_hints(t if dataclasses.is_dataclass(t) else init)
     names = code.co_varnames[1:code.co_argcount + code.co_kwonlyargcount]
-    if code.co_flags & 0x0C or any(n not in hints for n in names):
+    # what may be left out, and has no type a value can be made of, is left out
+    free = {n for n, p in inspect.signature(t).parameters.items() if p.default is not p.empty and p.kind is not p.POSITIONAL_ONLY}
+    if any(n not in hints and n not in free for n in names):
         raise NoGenerator("no generator for the class %s: its constructor does not declare all types" % t.__name__)
     for _ in range(20):
-        given = {n: make(hints[n], rng, pool, depth + 1) for n in names}
+        given = {}
+        for n in names:
+            try:
+                if n in hints:
+                    given[n] = make(hints[n], rng, pool, depth + 1)
+            except NoGenerator:
+                if n not in free:
+                    raise
         try:
             return t(**given)
         except (ValueError, TypeError, AssertionError, ArithmeticError, LookupError):
@@ -227,6 +238,31 @@ class Search:
         if got >= self.score:
             self.best, self.score = copy.deepcopy(new), got
         return new
+
+
+class Unknown:
+    """The type of a parameter that no value can be made of."""
+
+
+TOUCHED, LAST = [], [None]
+
+
+class Outside(Exception):
+    """A part of a class that the gate does not accept was touched."""
+
+
+class Wire:
+    """The same as in py_runtime.py: what the function did after touching it is not judged."""
+
+    def __init__(self, why):
+        self.why = why
+
+    def _no(self, *_, **__):
+        TOUCHED.append(self.why)
+        LAST[0] = self.why
+        raise Outside(self.why)
+
+    __get__ = __set__ = __delete__ = __call__ = _no
 
 
 class Slow(BaseException):
@@ -339,7 +375,7 @@ def main():
     module = types.ModuleType("anyproof_unit")
     module.__file__ = path
     sys.modules["anyproof_unit"] = module
-    module.__dict__.update(SUPPLIED)
+    module.__dict__.update(SUPPLIED, _ap_outside=Wire, _ap_unknown=Unknown)
     exec(compile(source, path, "exec"), module.__dict__)
     owner, _, last = name.rpartition(".")
     fn = module.__dict__.get(owner).__dict__.get(last) if owner else module.__dict__.get(name)
@@ -356,7 +392,22 @@ def main():
     params = list(code.co_varnames[:code.co_argcount + code.co_kwonlyargcount])
     if owner and params:
         hints[params[0]] = module.__dict__[owner]
-    if code.co_flags & 0x0C or any(p not in hints for p in params):
+    # what may be left out, and has no type a value can be made of, is left out; *args and **kwargs stay empty
+    free, left = {n for n, p in inspect.signature(fn).parameters.items() if p.default is not p.empty and p.kind is not p.POSITIONAL_ONLY}, []
+    for p in [p for p in params if p in free and p in hints] if given is None else []:
+        try:
+            make(hints[p], random.Random(1), [])
+        except NoGenerator:
+            left.append(p)
+        except Exception:
+            pass
+    left += [p for p in params if p in free and p not in hints and p in fn.__annotations__]
+    if left or code.co_flags & 0x0C:
+        out["left"] = left + (["the variable arguments"] if code.co_flags & 0x0C else [])
+    whole, params = params, [p for p in params if p not in left]
+    count_ = next((k for k, p in enumerate(whole) if p in left), code.co_argcount)      # given by place, the rest by name
+    count_ = min(count_, code.co_argcount)
+    if any(p not in hints for p in params):
         print(json.dumps(dict(out, skipped="a parameter without a declared type, or *args")))
         return
     tree = ast.parse(source)
@@ -410,7 +461,7 @@ def main():
 
     search = Search([hints[p] for p in params], params, requires, rng, pool)
     while (out["tried"] < len(given) if given is not None else
-           out["ran"] < wanted and time.time() < end and out["tried"] < wanted * 200):
+           out["ran"] < wanted and (out["ran"] or out.get("outside", 0) < 2000) and time.time() < end and out["tried"] < wanted * 200):
         out["tried"] += 1
         try:
             args = ([exact(hints[p], v) for p, v in zip(params, given[out["tried"] - 1])] if given is not None
@@ -419,6 +470,9 @@ def main():
                     and (out["ran"] < 20 or search.best) else [make(hints[p], rng, pool) for p in params])
         except NoGenerator as e:
             print(json.dumps(dict(out, skipped=str(e))))
+            return
+        except Outside:
+            print(json.dumps(dict(out, skipped="making the arguments touches %s" % TOUCHED[0])))
             return
         entry = copy.deepcopy(args)
         scope = dict(zip(params, entry))
@@ -432,10 +486,11 @@ def main():
             # what is finished so far, for the case that this input can only be ended by ending the process
             told = time.time()
             print(json.dumps(summary()), flush=True)
+        TOUCHED.clear()
         try:
             with each:
                 try:
-                    result = fn(*args[:code.co_argcount], **dict(zip(params[code.co_argcount:], args[code.co_argcount:])))
+                    result = fn(*args[:count_], **dict(zip(params[count_:], args[count_:])))
                 finally:
                     if each.late:
                         raise Slow()
@@ -446,7 +501,12 @@ def main():
             out["ran"] += 1
             continue
         except Exception as e:
+            if TOUCHED:
+                out["outside"] = out.get("outside", 0) + 1
+                continue
             kind = type(e).__name__
+            # `raises ValueError` also speaks of the classes of the file that extend it
+            kind = next((c.__name__ for c in type(e).__mro__ if c.__name__ in raises), kind) if type(e).__module__ == "anyproof_unit" else kind
             if given is None and kind not in raises and too_large(e):
                 out["big"] += 1
                 continue
@@ -469,6 +529,9 @@ def main():
             else:
                 out["failure"] = {"inputs": shown, "outcome": "%s: %s" % (kind, str(e)[:80]), "line": line}
             break
+        if TOUCHED:                 # the function caught it and went on: what it did then is not what it does
+            out["outside"] = out.get("outside", 0) + 1
+            continue
         scope = dict(zip(params, args))
         scope.update({"__entry_" + p: v for p, v in zip(params, entry)})
         scope["result"] = result
@@ -489,6 +552,9 @@ def main():
                 break
         if out["failure"]:
             break
+    if out.get("outside") and not out["ran"]:
+        print(json.dumps(dict(out, skipped="every generated input reaches %s" % LAST[0])))
+        return
     print(json.dumps(summary()))
 
 

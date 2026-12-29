@@ -7,6 +7,7 @@ operation on a proxy is recorded as a language-neutral primitive; every
 truth test is recorded as a branch with the line it happened on. The meaning
 of Python's operators on int and bool is stated here and nowhere else.
 """
+import abc
 import builtins
 import ast
 import dataclasses
@@ -35,6 +36,19 @@ class Unsupported(Exception):
 
 class CallOutside(Exception):
     """A function of the file was called with arguments its requires clause excludes."""
+
+
+class Wire:
+    """Stands in a class for a method or attribute that the gate does not accept. Whatever touches it ends the run as not
+    analysed; the function may catch the exception, but REFUSED keeps the fact."""
+
+    def __init__(self, why):
+        self.why = why
+
+    def _no(self, *_, **__):
+        raise Unsupported(self.why)
+
+    __get__ = __set__ = __delete__ = __call__ = _no
 
 
 def line():
@@ -1014,6 +1028,7 @@ class TracedPath(pathlib.PurePosixPath):
 
 
 BUILT, HELD = [], []
+LEFT = object()         # an argument that the call leaves out
 MAKE = {"date": datetime.date, "datetime": datetime.datetime, "timedelta": datetime.timedelta}
 
 
@@ -1021,6 +1036,8 @@ def assemble(space, shape, flat):
     """An argument from the flat inputs: the value itself, or a value made by its real constructor."""
     if isinstance(shape, int):
         return flat[shape]
+    if shape[0] == "default":
+        return LEFT
     if shape[0] == "tuple":
         return tuple(assemble(space, sub, flat) for sub in shape[1])
     if shape[0] == "any":
@@ -1040,9 +1057,12 @@ def assemble(space, shape, flat):
             HELD.append((made, deep(made)))
         return made
     parts = [assemble(space, sub, flat) for _, sub in shape[2]]
+    by_name = shape[3] if len(shape) > 3 and shape[0] == "obj" else []
+    named = {f: v for (f, _), v in zip(shape[2], parts) if f in by_name}
+    parts = [v for (f, _), v in zip(shape[2], parts) if f not in by_name]
     if shape[0] == "make":
         return TracedPath(pinned(parts[0])) if shape[1] == "path" else MAKE[shape[1]](*parts)
-    obj = space[shape[1]](*parts)
+    obj = space[shape[1]](*parts, **named)
     BUILT.append((obj, dict(vars(obj)), deep(vars(obj))))
     return obj
 
@@ -1110,6 +1130,44 @@ def note_hidden(tree):
     visit(tree, None)
 
 
+FOR_ONLY = {}           # function name and line -> {variable: [(first line, last line) of the loops that give it its value]}
+
+
+def note_for_only(tree):
+    """The variables that are read only inside the body of a for loop that has just given them a value. At a loop head
+    outside such a body nothing can tell what they hold, or whether they are bound at all."""
+    for f in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
+        spots, uses, keep = {}, {}, set()
+
+        def visit(n, inside):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)) and n is not f:
+                keep.update(x.id for x in ast.walk(n) if isinstance(x, ast.Name))
+                return
+            if isinstance(n, (ast.Global, ast.Nonlocal)):
+                keep.update(n.names)
+            if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name):
+                uses.setdefault(n.target.id, []).append(inside)
+            if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Store):
+                uses.setdefault(n.id, []).append(inside)
+            if isinstance(n, ast.For) and walkable(n):
+                names = {x.id for x in ast.walk(n.target) if isinstance(x, ast.Name)}
+                for v in names if isinstance(n.target, (ast.Name, ast.Tuple)) else ():
+                    spots.setdefault(v, []).append((n.body[0].lineno, max(x.end_lineno for x in n.body)))
+                for part in (n.target, n.iter):
+                    visit(part, inside)
+                for part in n.body:
+                    visit(part, inside | (names if part.lineno > n.lineno else set()))
+                for part in n.orelse:
+                    visit(part, inside)
+                return
+            for part in ast.iter_child_nodes(n):
+                visit(part, inside)
+        visit(f, frozenset())
+        params = {a.arg for a in ast.walk(f.args) if isinstance(a, ast.arg)}
+        FOR_ONLY[(f.name, f.lineno)] = {v: at for v, at in spots.items()
+                                        if v not in keep and v not in params and all(v in i for i in uses.get(v, []))}
+
+
 def cut(frame, originals):
     """At the head of a loop that has an invariant: report every local, then replace every
     local that is not an untouched argument by a fresh unknown with the same concrete value.
@@ -1165,7 +1223,9 @@ def cut(frame, originals):
             COUNT[0] += 1
             fresh.append([COUNT[0], kind, var, ref(v)])
             scope[var] = wrapv(kind, conc(v), {"h": COUNT[0]})
-    EVENTS.append(["cut", frame.f_lineno, seen])
+    idle = FOR_ONLY.get((frame.f_code.co_name, frame.f_code.co_firstlineno), {})
+    EVENTS.append(["cut", frame.f_lineno, seen, sorted(
+        v for v, at in idle.items() if not any(a <= frame.f_lineno <= b for a, b in at))])
     EVENTS.append(["havoc", frame.f_lineno, fresh])
 
 
@@ -1478,7 +1538,7 @@ def load(text, source, space, plain):
     """Run one gated file: the checked one, or another file of the project that it reaches."""
     space.update(dataclass=dataclasses.dataclass, field=dataclasses.field, date=datetime.date,
                  datetime=datetime.datetime, timedelta=datetime.timedelta, Path=TracedPath, PurePath=TracedPath,
-                 PurePosixPath=TracedPath)
+                 PurePosixPath=TracedPath, _ap_outside=Wire, _ap_unknown=Wire, ABC=abc.ABC, abstractmethod=abc.abstractmethod)
     for n in ("Final", "Dict", "List", "Optional", "Tuple", "Set", "FrozenSet", "Any", "Union", "Sequence", "Iterable",
               "Mapping", "Callable", "Iterator"):
         space[n] = getattr(typing, n)
@@ -1495,6 +1555,7 @@ def load(text, source, space, plain):
     GIVEN.update(mine)
     tree = ast.parse(text)
     note_local_lists(tree)
+    note_for_only(tree)
     tree = Loops().visit(tree)
     note_hidden(tree)
     exec(compile(ast.fix_missing_locations(tree), source, "exec"), space)
@@ -1503,7 +1564,8 @@ def load(text, source, space, plain):
     for key, v in list(space.items()):
         if key in mine or key.startswith("__"):
             continue
-        if isinstance(v, type) and v.__repr__ is object.__repr__ and v.__module__ in OWN:
+        if isinstance(v, type) and v.__module__ in OWN and next(
+                c.__dict__["__repr__"] for c in v.__mro__ if "__repr__" in c.__dict__) is object.__repr__:
             v.__repr__ = no_address
         if isinstance(v, type(main)) or getattr(v, "__module__", None) in OWN or (
                 isinstance(v, types.ModuleType) and v.__name__ in OWN):
@@ -1578,6 +1640,8 @@ def picture(v, depth=0):
         raise Unsupported("a value kept by the file is nested too deeply to be compared")
     if isinstance(v, Lib):
         v = object.__getattribute__(v, "_real")
+    if isinstance(v, Wire):
+        return ["wire", v.why]
     if v is None or isinstance(v, (bool, int, float, complex, str, bytes, range, types.ModuleType, types.BuiltinFunctionType)):
         return repr(v)
     if isinstance(v, (SymInt, SymBool, SymStr, SymFloat)):
@@ -1719,9 +1783,16 @@ def main():
     try:
         # a parameter behind * can only be given by its name
         code = getattr(target, "__code__", None)
-        named = code.co_varnames[code.co_argcount:code.co_argcount + code.co_kwonlyargcount] if code else ()
-        first = len(args) - len(named)
-        out = target(*args[:first], **dict(zip(named, args[first:])))
+        known = code.co_varnames[:code.co_argcount + code.co_kwonlyargcount] if code else ()
+        first, by_name = [], {}
+        for k, v in enumerate(args):
+            if v is LEFT:
+                continue
+            if code and (k >= code.co_argcount or any(x is LEFT for x in args[:k])):
+                by_name[known[k]] = v
+            else:
+                first.append(v)
+        out = target(*first, **by_name)
         sys.settrace(None)
         WATCH[0] = False
         if CUT_FAULT:
@@ -1752,6 +1823,9 @@ def main():
         while tb.tb_next and tb.tb_next.tb_frame.f_code.co_filename != __file__:
             tb = tb.tb_next
         outcome = {"fail": str(e) if isinstance(e, CallOutside) else type(e).__name__, "line": tb.tb_lineno % FAR}
+        above = [c.__name__ for c in type(e).__mro__[1:] if c not in (BaseException, object)]
+        if type(e).__module__ in OWN and above:
+            outcome["extends"] = above
     WATCH[0] = False
     if REFUSED and "unsupported" not in outcome:
         outcome = {"unsupported": REFUSED[0]}          # the function caught the refusal and went on

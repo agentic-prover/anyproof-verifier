@@ -1438,12 +1438,13 @@ class PartialContracts(unittest.TestCase):
         self.assertGreater(run("return bin(n)")["ran"], 100)
         self.assertEqual("ensures", "ensures" if run("return bin(n + 1)")["failure"].get("clause") else "")
         self.assertIsNone(run("import math\nreturn bin(math.gcd(n, 0))")["failure"])
+        self.assertGreater(run("x: List[int] = []\nreturn bin(n)")["ran"], 100)      # Python never works out this note
         got = run("return re.sub('b', 'b', bin(n))")            # the import was forgotten
         self.assertIn("NameError", got["failure"]["outcome"])
         for body, head in (("import os\nreturn os.getcwd()", ""), ("return open('x').read()", ""), ("return eval('n')", ""),
                            ("from os import path\nreturn path.sep", ""), ("return helper(n)", "from other import *\n"),
                            ("return helper(n)", "globals()['helper'] = bin\n"), ("return helper(n)", "try:\n    helper = bin\nfinally:\n    pass\n"),
-                           ("import json\nreturn json.codecs.builtins.open('x').read()", ""), ("x: List[int] = []\nreturn bin(n)", "")):
+                           ("import json\nreturn json.codecs.builtins.open('x').read()", "")):
             with self.subTest(body):
                 self.assertIn("skipped", run(body, head))
 

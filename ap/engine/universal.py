@@ -21,6 +21,7 @@ only on its arguments. Every explored input is also run without the tracer and
 the two results compared; a difference withdraws any proof.
 """
 import ast
+import copy
 import json
 import os
 import re
@@ -169,42 +170,117 @@ def find_def(tree, name):
     return None, None
 
 
-def class_table(tree):
-    """Classes whose objects this version can build from typed values: {name: {fields, mode}}.
+# Built-in exception classes that a class of the file may extend. Not OSError and its kin, whose constructor chooses the
+# class, nor those that Gate does not accept by name.
+EXTENDED = {"Exception", "ValueError", "TypeError", "KeyError", "IndexError", "LookupError", "ArithmeticError", "RuntimeError",
+            "ZeroDivisionError", "OverflowError", "AssertionError", "NotImplementedError", "UserWarning", "Warning"}
+
+
+def class_forms(tree, foreign=None, depth=0):
+    """The classes this version can define: {name: {fields, mode, parent, error}}. A class may extend one class of the file
+    that stands before it, or a built-in exception (`error`: its objects are raised, never made as arguments).
     mode "fields": a dataclass with the generated constructor, so every state its field types
     allow is a state the constructor produces. mode "init": the object is whatever a written
     constructor makes of its arguments, which need not be every state the class can be in."""
-    out = {}
+    out, seen, foreign = {}, set(), foreign or {}
+    typed = {a.asname or a.name for n in tree.body if isinstance(n, ast.ImportFrom) and n.level == 0 and n.module == "typing"
+             for a in n.names if a.name == "Generic"}
+    abstract = {a.asname or a.name for n in tree.body if isinstance(n, ast.ImportFrom) and n.level == 0 and n.module == "abc"
+                for a in n.names if a.name == "ABC" and a.asname is None}
+    given = {x.name for x in tree.body if isinstance(x, (ast.ClassDef, ast.FunctionDef))}
     for c in tree.body:
-        if not isinstance(c, ast.ClassDef) or c.bases or c.keywords:
+        if not isinstance(c, ast.ClassDef):
             continue
+        if c.name in seen:          # defined twice: which one is meant depends on the place
+            out.pop(c.name, None)
+            continue
+        seen.add(c.name)
+        # Generic[T] as the last base gives the class nothing that a run could show
+        generic = [b for b in c.bases[-1:] if isinstance(b, ast.Subscript) and isinstance(b.value, ast.Name) and b.value.id in typed - given]
+        bases = [b for b in c.bases if b not in generic]
+        if c.keywords or len(bases) > 1:
+            continue
+        base = bases[0].id if bases and isinstance(bases[0], ast.Name) else None
+        above, error, before = None, False, {"fields": [], "mode": None, "data": False}
+        if bases and not (base in {"object"} | abstract and base not in given):
+            if base in out:
+                above, error, before = base, out[base]["error"], out[base]
+            elif base in foreign and foreign[base][0] == "from" and base not in given and depth < 4:
+                before = foreign_form(foreign[base], depth)
+                if before is None:
+                    continue
+                above, error = base, before["error"]
+            elif base in EXTENDED and base not in given:
+                error = True
+            else:
+                continue
         decos = [ast.unparse(d) for d in c.decorator_list]
         if any(not re.fullmatch(r"dataclass(\((frozen|eq|order|repr)=(True|False)(, (frozen|eq|order|repr)=(True|False))*\))?", d)
-               for d in decos):
+               for d in decos) or decos and error:
             continue
         methods = {m.name: m for m in c.body if isinstance(m, ast.FunctionDef)}
         init = methods.get("__init__")
-        if {"__new__", "__setattr__", "__getattr__", "__getattribute__", "__del__", "__slots__"} & set(methods):
+        if {"__new__", "__setattr__", "__getattr__", "__getattribute__", "__del__", "__slots__", "__init_subclass__",
+                "__set_name__", "__class_getitem__"} & set(methods):
             continue
+        data, named, free = bool(decos), before.get("named", []), before.get("free", [])
         if decos:
             body = ast.unparse(c)
             if init or "InitVar" in body or "init=False" in body or "kw_only" in body or "KW_ONLY" in body:
                 continue
-            fields = [(x.target.id, x.annotation) for x in c.body
-                      if isinstance(x, ast.AnnAssign) and isinstance(x.target, ast.Name)
-                      and "ClassVar" not in ast.unparse(x.annotation)]
-            mode = "init" if "__post_init__" in methods else "fields"
+            if above and not before["data"] and before["fields"]:
+                continue            # the generated constructor does not call the written one
+            fields = dict(before["fields"] if before["data"] else [])
+            fields.update((x.target.id, x.annotation) for x in c.body
+                          if isinstance(x, ast.AnnAssign) and isinstance(x.target, ast.Name)
+                          and "ClassVar" not in ast.unparse(x.annotation))
+            fields, named = list(fields.items()), []
+            free = [x.target.id for x in c.body if isinstance(x, ast.AnnAssign) and isinstance(x.target, ast.Name) and x.value is not None]
+            mode = "init" if "__post_init__" in methods or before["mode"] == "init" else "fields"
         elif init:
             a = init.args
-            if a.vararg or a.kwarg or a.kwonlyargs:
-                continue
-            fields, mode = [(x.arg, x.annotation) for x in (a.posonlyargs + a.args)[1:]], "init"
+            fields, mode = [(x.arg, x.annotation) for x in (a.posonlyargs + a.args)[1:] + a.kwonlyargs], "init"
+            named = [x.arg for x in a.kwonlyargs]
+            plain_ = (a.posonlyargs + a.args)[1:]
+            free = [x.arg for x in plain_[len(plain_) - len(a.defaults):] if x not in a.posonlyargs] if a.defaults else []
+            free += [x.arg for x, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None]
+            if a.posonlyargs:
+                free = []
+        elif above:
+            fields, mode, data = before["fields"], before["mode"], before["data"]
         else:
             fields, mode = [], "init"
-        out[c.name] = {"fields": fields, "mode": mode}
+        out[c.name] = {"fields": fields, "mode": mode, "parent": above, "error": error, "data": data,
+                       "named": named, "free": free, "generic": generic}
     return out
 
 
+FORMS = {}
+
+
+def foreign_form(entry, depth):
+    """The form of a class that another file of the project defines. What its notes name is meant in that file, so only
+    plain types are taken over."""
+    _, _, attr, file, _ = entry
+    try:
+        with open(file, encoding="utf-8") as fh:
+            text = fh.read()
+        if (file, text) not in FORMS:
+            tree = ast.parse(text)
+            FORMS[(file, text)] = class_forms(tree, local_imports(tree, file), depth + 1)
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return None
+    got = FORMS[(file, text)].get(attr)
+    return got and dict(got, generic=[], fields=[(n, a if annotation_kind(a) is not None else None) for n, a in got["fields"]])
+
+
+def class_table(tree):
+    """Those of the classes whose objects can be built from typed values."""
+    return {k: v for k, v in class_forms(tree, local_imports(tree, SOURCE[0])).items() if not v["error"]}
+
+
+# What the constructor accepts, exactly, apart from the last days of short months.
+PARTS = {"year": (1, 9999), "month": (1, 12), "day": (1, 31), "hour": (0, 23), "minute": (0, 59), "second": (0, 59)}
 SEQ = 3     # composite sequences are tried up to this length; a result over them is never a proof
 MAKERS = {"date": [("year", "int"), ("month", "int"), ("day", "int")],
           "datetime": [("year", "int"), ("month", "int"), ("day", "int"), ("hour", "int"), ("minute", "int"),
@@ -214,7 +290,7 @@ MAKERS = {"date": [("year", "int"), ("month", "int"), ("day", "int")],
 INJECTED = {"typing": {"Dict", "List", "Optional", "Tuple", "Set", "FrozenSet", "Any", "Union", "Sequence", "Iterable",
                        "Mapping", "Callable", "Iterator", "Final"},
             "dataclasses": {"dataclass", "field"}, "datetime": {"date", "datetime", "timedelta"},
-            "pathlib": {"Path", "PurePath", "PurePosixPath"}}
+            "pathlib": {"Path", "PurePath", "PurePosixPath"}, "abc": {"ABC", "abstractmethod"}}
 
 
 # names of types that the tester supplies as well (sym/py_test.py)
@@ -252,19 +328,32 @@ def layout(names, kinds, classes):
                          (path + ".str", "str"), (path + ".float", "float")])
             ranges.append((at, 0, 6))
             return ["any", at]
+        if isinstance(kind, list) and kind[0] == "default":
+            return ["default"]
         if isinstance(kind, list) and kind[0] == "make":
-            return ["make", kind[1], [[f, place(path + "." + f, k, depth + 1)] for f, k in MAKERS[kind[1]]]]
+            parts = []
+            for f, k in MAKERS[kind[1]]:
+                if f in PARTS:
+                    ranges.append((len(flat), *PARTS[f]))
+                parts.append([f, place(path + "." + f, k, depth + 1)])
+            return ["make", kind[1], parts]
         if kind.startswith("obj:"):
             cls = kind[4:]
             if depth > 3:
                 raise Refused("objects nested more than three deep (%s)" % path)
-            parts = []
+            parts, left = [], []
             for fname, ann in classes[cls]["fields"]:
                 fk = annotation_kind(ann, classes)
+                if fk is None and fname in classes[cls]["free"]:
+                    left.append(fname)      # an argument of another type that may be left out: it keeps its default
+                    continue
                 if fk is None:
                     raise Refused("%s.%s has no declared type that this version traces" % (cls, fname))
                 parts.append([fname, place(path + "." + fname, fk, depth + 1)])
-            return ["obj", cls, parts]
+            by_name = [f for f, _ in parts if f in classes[cls]["named"] or left]
+            if left:                        # then not every state of the class is reached
+                classes[cls] = dict(classes[cls], mode="init", left=left)
+            return ["obj", cls, parts, by_name]
         flat.append((path, kind))
         return len(flat) - 1
     return flat, [place(n, k, 0) for n, k in zip(names, kinds)], ranges
@@ -282,7 +371,7 @@ def build(shape, values, classes):
 
 
 def children(shape):
-    if isinstance(shape, int) or shape[0] == "any":
+    if isinstance(shape, int) or shape[0] in ("any", "default"):
         return []
     if shape[0] in ("obj", "make"):
         return [sub for _, sub in shape[2]]
@@ -389,13 +478,15 @@ def python_kinds(tree, name, classes):
     if n is None:
         return None
     a = n.args
-    if a.vararg or a.kwarg or a.kwonlyargs:
-        return None
-    params = a.posonlyargs + a.args
+    params = a.posonlyargs + a.args + a.kwonlyargs
     kinds = [annotation_kind(x.annotation, classes) for x in params]
-    for k, (x, d) in enumerate(zip(params, [None] * (len(params) - len(a.defaults)) + list(a.defaults))):
+    defaults = [None] * (len(params) - len(a.kwonlyargs) - len(a.defaults)) + list(a.defaults) + list(a.kw_defaults)
+    for k, (x, d) in enumerate(zip(params, defaults)):
         if x.annotation is None and from_default(d):
             kinds[k] = from_default(d)
+        elif x.annotation is not None and kinds[k] is None and d is not None and not a.posonlyargs:
+            kinds[k] = ["default"]      # of a type without a proxy, and it may be left out: never a proof
+    kinds += [["default"] for x in (a.vararg, a.kwarg) if x]
     static = any(isinstance(d, ast.Name) and d.id == "staticmethod" for d in n.decorator_list)
     if owner is not None and params and not static:
         kinds[0] = "obj:" + owner.name if owner.name in classes else None
@@ -1166,10 +1257,14 @@ class Compiled:
 
 class Segment:
     """A stretch of one execution between two cut points. `start` is "entry" or a loop line;
-    every local that could differ between executions is a fresh unknown at a loop start."""
+    every local that could differ between executions is a fresh unknown at a loop start.
+    `key` says which stretches start in the same way: the same loop line is not enough. A local may be an int on one visit
+    and a str on another, not be bound yet, or still be the argument itself on the first visit and any value later; what
+    is impossible after one such start can happen after another."""
 
-    def __init__(self, start, assume_env):
+    def __init__(self, start, assume_env, key=None):
         self.start, self.assume_env, self.steps, self.end = start, assume_env, [], None
+        self.key = start if key is None else (start,) + key
 
     @property
     def signature(self):
@@ -1258,6 +1353,7 @@ class Path:
                          z3.And(self.term(r, self.local) >= low, self.term(r, self.local) <= high),
                          ("assume", 0, "type range"))
             elif ev[0] == "cut":
+                idle = set(ev[3]) if len(ev) > 3 else set()      # what the code from here on cannot look at
                 seg.end = ("cut", ev[1], {v: (e[0], self.term(e[1], self.local) if len(e) == 2 else (
                     "list", self.term(e[1], self.local), self.term(e[2], self.local))) for v, e in ev[2].items()})
             elif ev[0] == "havoc":
@@ -1283,7 +1379,9 @@ class Path:
                     env[var] = (kind, self.local[("h", hid)])
                     if bounds:      # a machine integer: the unknown lies within its type
                         ranges.append(z3.And(self.local[("h", hid)] >= bounds[0], self.local[("h", hid)] <= bounds[1]))
-                self.segments.append(Segment(ev[1], env))
+                new = {var for _, _, var, *_ in ev[2]}
+                self.segments.append(Segment(ev[1], env, tuple(sorted(
+                    (var, str(kind), "any" if var in new else str(term)) for var, (kind, term) in env.items() if var not in idle))))
                 seg = self.segments[-1]
                 if ranges:
                     self.add(seg, z3.BoolVal(True), z3.And(ranges), ("assume", ev[1], "type ranges"))
@@ -1392,12 +1490,44 @@ def plain_enum(c, tree):
             isinstance(m, ast.FunctionDef) and m.name.startswith("__") and m.name != "__str__" for m in c.body)
 
 
-def class_body_is_plain(c):
+def class_parts(c):
+    """[(names, nodes, reason or None)] for what stands in the body of a class: the reason says why that part cannot be used.
+    A method that is only declared again for type checkers (@overload) is not a part."""
+    out, at = [], {}
+    overload = lambda x: isinstance(x, ast.FunctionDef) and any(ast.unparse(d) in ("overload", "typing.overload", "t.overload")
+                                                                 for d in x.decorator_list)
+    last = {x.name: x for x in c.body if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    for x in c.body:
+        if overload(x) and not overload(last[x.name]):
+            continue
+        if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names = [x.name]
+        elif isinstance(x, (ast.Assign, ast.AnnAssign)):
+            targets = x.targets if isinstance(x, ast.Assign) else [x.target]
+            if not all(isinstance(t, ast.Name) for t in targets):
+                return [([], [x], "a class attribute of %s is set in a form outside this version" % c.name)]
+            names = [t.id for t in targets]
+        else:
+            names = []
+        why = class_body_is_plain(c, [x])
+        same = next((at[n] for n in names if n in at), None)
+        if same is not None:            # bound twice: @x.setter, or a second definition; the parts go together
+            if out[same][2] is None and not isinstance(x, ast.FunctionDef):
+                why = why or "%s.%s is set more than once" % (c.name, names[0])
+            out[same] = (sorted(set(out[same][0] + names)), out[same][1] + [x], out[same][2] or why)
+            at.update((n, same) for n in names)
+            continue
+        at.update((n, len(out)) for n in names)
+        out.append((names, [x], why))
+    return out
+
+
+def class_body_is_plain(c, body=None):
     """Fields with literal defaults, a docstring, and methods: nothing that runs outside code
     when the class is defined."""
-    for x in c.body:
+    for x in c.body if body is None else body:
         if isinstance(x, ast.FunctionDef):
-            if any(not (isinstance(d, ast.Name) and d.id in ("property", "staticmethod")) for d in x.decorator_list):
+            if any(not (isinstance(d, ast.Name) and d.id in ("property", "staticmethod", "abstractmethod")) for d in x.decorator_list):
                 return "%s.%s is decorated" % (c.name, x.name)
         elif isinstance(x, ast.AnnAssign):
             v = x.value
@@ -1675,7 +1805,96 @@ def bound_nowhere(tree):
     return lambda name: not open_ and name not in known and not name.startswith("__")
 
 
-def gate_python(text, name, foreign=None, needs=None, names=None, running=False):
+WIRE, UNKNOWN = "_ap_outside", "_ap_unknown"
+
+
+def note_names(note):
+    """The names in an annotation, also inside a text; None when it is more than names, brackets and `|`."""
+    out = set()
+    for x in ast.walk(note):
+        if isinstance(x, ast.Name):
+            out.add(x.id)
+        elif isinstance(x, ast.Constant) and isinstance(x.value, str):
+            try:
+                inner = note_names(ast.parse(x.value, mode="eval").body)
+            except (SyntaxError, ValueError, RecursionError):
+                inner = {""}
+            if inner is None:
+                return None
+            out |= inner
+        elif isinstance(x, (ast.Call, ast.NamedExpr, ast.Await, ast.Yield, ast.YieldFrom, ast.Lambda, ast.ListComp, ast.GeneratorExp,
+                            ast.SetComp, ast.DictComp)):
+            return None
+    return out
+
+
+def without_notes(node, known, made=None):
+    """(`node` without the type notes that have no effect on a run, the notes to blank out in the text). A note on a local
+    name is never evaluated. One in the signature is evaluated when the function is defined, before any call, and then only
+    kept. `made`: the notes of the parameters say how arguments are made; those for which it says yes stay, and the others are
+    named UNKNOWN, a type that nothing makes a value of."""
+    node, gone = copy.deepcopy(node), []
+
+    def drop(note):
+        got = None if note is None else note_names(note)
+        return got is not None and not got <= known
+    a = node.args
+    for x in a.posonlyargs + a.args + a.kwonlyargs + [y for y in (a.vararg, a.kwarg) if y]:
+        if x.annotation is not None and note_names(x.annotation) is not None and (not made(x.annotation) if made else drop(x.annotation)):
+            if made:
+                x.annotation.stands = UNKNOWN
+            gone.append(x.annotation)
+            x.annotation = None
+    if drop(node.returns):
+        gone.append(node.returns)
+        node.returns = None
+
+    def inside(n):
+        for x in ast.iter_child_nodes(n):
+            if isinstance(x, ast.ClassDef):
+                continue
+            if isinstance(x, ast.AnnAssign) and note_names(x.annotation) is not None:
+                x.annotation = ast.copy_location(ast.Constant(None), x.annotation)
+            inside(x)
+    inside(node)
+    return node, gone
+
+
+def blank_notes(lines, notes):
+    """`lines` with each of these annotations replaced by `object` (or what it `stands` for), on the same lines."""
+    for n in sorted(notes, key=lambda n: (n.lineno, n.col_offset), reverse=True):
+        word = getattr(n, "stands", "object").encode()
+        first, last = n.lineno - 1, n.end_lineno - 1
+        a, b = lines[first].encode(), lines[last].encode()
+        if first == last:
+            lines[first] = (a[:n.col_offset] + word + a[n.end_col_offset:]).decode()
+        else:
+            lines[first] = (a[:n.col_offset] + b"(" + word).decode()
+            lines[first + 1:last] = [""] * (last - first - 1)
+            lines[last] = (b")" + b[n.end_col_offset:]).decode()
+
+
+def gate_python(text, name, foreign=None, needs=None, names=None, running=False, wires=False):
+    """The function in a form that may be run (see gate_once). `wires`: a method or attribute of a class that the gate does
+    not accept is replaced by a wire, which ends the run as "not analysed" the moment anything touches it. A run that does
+    not touch it is a run of the real code, since nothing else about the class differs."""
+    cut = {}
+    while True:
+        wanted = set()
+        try:
+            out = gate_once(text, name, foreign, wanted, names, running, cut, wires)
+        except Refused as e:
+            part = getattr(e, "part", None)
+            if not wires or part is None or part in cut or len(cut) >= 200:
+                raise
+            cut[part] = str(e)
+            continue
+        if needs is not None:
+            needs.update(wanted)
+        return out
+
+
+def gate_once(text, name, foreign, needs, names, running, cut, wires):
     """The function may be run on inputs the solver chooses only if it is self-contained: it
     reads nothing but its arguments, literal module constants, harmless built-ins and other
     such functions of the file. Returns the file with everything else blanked out (line
@@ -1692,7 +1911,7 @@ def gate_python(text, name, foreign=None, needs=None, names=None, running=False)
         raise Refused("the file does not parse: %s" % e.msg)
     defs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
     classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
-    buildable = class_table(tree)
+    buildable = forms = class_forms(tree, foreign)
     if running:
         buildable = dict(buildable, **{n: {} for n, c in classes.items() if plain_enum(c, tree)})
     # A name the tracer supplies is accepted only where the file imports that very name from
@@ -1827,94 +2046,155 @@ def gate_python(text, name, foreign=None, needs=None, names=None, running=False)
     else:
         start = list(names)
     keep, todo, units = {}, start, []
-    while todo or units:
-        if not units:
-            f = todo.pop()
-            if f in keep:
-                continue
-            if f not in classes and f not in defs:
-                # (only when another file asked for this name)
-                if f in consts or f in stateful:
-                    take_const(f, "another file")
-                elif f in foreign:
-                    take_foreign(f, "another file")
-                else:
-                    raise Refused("%s is not a function, class or constant at the top of its file" % f)
-                continue
-            if f in classes:
-                # Any method of a class may be reached through an object, so all of them are checked.
-                if f not in buildable:
-                    raise Refused("the class %s has bases, decorators or a constructor of a form outside "
-                                  "this version" % f)
-                if classes[f].bases:            # an enumeration: its base comes from the module enum
-                    for b in classes[f].bases:
-                        if b.id in library:
+    asked = {}                      # what the function reaches -> what mentions it first
+    notes, wired = [], []           # annotations to blank out; (names, nodes, why) of parts of classes to replace
+
+    def refuse(e, at):
+        """Refused, with the part of a class through which the function reaches what is refused, if there is one."""
+        while at is not None:
+            if "." in at and at != name:
+                e.part = at
+                break
+            at = asked.get(at)
+        return e
+    known = safe | set(library) | set(consts)
+    # other tools read the notes of the parameters themselves and get them as they are
+    # what the tester can make a value of stays too: enumerations, and classes of this and other files that can be defined
+    enums = {k for k, c in classes.items() if len(c.bases) == 1 and ast.unparse(c.bases[0]).split(".")[-1] in ("Enum", "IntEnum", "StrEnum", "Flag", "IntFlag")}
+    makes = (lambda note: annotation_kind(note, class_kinds) is not None or note_names(note) <= known | enums | set(forms) | set(foreign)
+             ) if wires else (lambda note: True)
+    class_kinds = {k: v for k, v in forms.items() if not v["error"]}
+    here = None                     # what is being looked at
+    try:
+        while todo or units:
+            if not units:
+                f = here = todo.pop()
+                if f in keep:
+                    continue
+                if f not in classes and f not in defs:
+                    # (only when another file asked for this name)
+                    if f in consts or f in stateful:
+                        take_const(f, "another file")
+                    elif f in foreign:
+                        take_foreign(f, "another file")
+                    else:
+                        raise Refused("%s is not a function, class or constant at the top of its file" % f)
+                    continue
+                if f in classes:
+                    # Any method of a class may be reached through an object, so all of them are checked.
+                    if f not in buildable:
+                        raise Refused("the class %s has bases, decorators or a constructor of a form outside "
+                                      "this version" % f)
+                    generic = forms[f]["generic"] if f in forms else []
+                    notes.extend(generic)           # blanked out: `object` in its place
+                    for b in [b for b in classes[f].bases if b not in generic]:
+                        if b.id in library:         # an enumeration: its base comes from the module enum
                             keep["import " + b.id] = library[b.id]
-                why = class_body_is_plain(classes[f])
-                if why:
-                    raise Refused(why)
-                keep[f] = classes[f]
-                units += [("%s.%s" % (f, m.name), m) for m in classes[f].body if isinstance(m, ast.FunctionDef)]
-                for x in classes[f].body:       # field annotations and defaults run when the class is defined
-                    if not isinstance(x, ast.FunctionDef):
-                        for n in ast.walk(x):
-                            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
-                                if n.id in defs or n.id in classes:
-                                    todo.append(n.id)
-                                elif n.id not in safe:
-                                    raise Refused("the class %s uses %s, which comes from outside" % (f, n.id))
+                        elif b.id in classes:
+                            asked.setdefault(b.id, f)
+                            todo.append(b.id)
+                        elif b.id in foreign:
+                            take_foreign(b.id, f)
+                    body_ = []
+                    for names_, nodes, why in class_parts(classes[f]):
+                        label = "%s.%s" % (f, names_[0]) if names_ else f
+                        why = cut.get(label) or why
+                        member = f not in forms and not all(isinstance(x, ast.FunctionDef) for x in nodes)      # of an enumeration
+                        if why and (not wires or not names_ or label == name or member):
+                            raise Refused(why)
+                        if why:
+                            wired.append((names_, nodes, "%s, which is not analysed: %s" % (label, why)))
+                        else:
+                            body_ += nodes
+                    lost = {n for names_, nodes, _ in wired if nodes[0] in classes[f].body for n in names_}
+                    for m in body_:             # a default is worked out in the class, where such a name means the wire
+                        if isinstance(m, ast.FunctionDef) and lost & {
+                                x.id for d in m.args.defaults + [y for y in m.args.kw_defaults if y]
+                                for x in ast.walk(d) if isinstance(x, ast.Name)}:
+                            here = "%s.%s" % (f, m.name)
+                            raise Refused("a default of %s is an attribute that is not analysed" % here)
+                    keep[f] = shell = copy.copy(classes[f])
+                    shell.body = body_ or [ast.copy_location(ast.Pass(), classes[f])]
+                    for k_, m in enumerate(body_):
+                        if isinstance(m, ast.FunctionDef):
+                            bare, gone = without_notes(m, known, makes if "%s.%s" % (f, m.name) == name or m.name == "__init__" else None)
+                            notes.extend(gone)
+                            shell.body[k_] = bare
+                            units.append(("%s.%s" % (f, m.name), bare))
+                    for x in body_:                 # field annotations and defaults run when the class is defined
+                        if not isinstance(x, ast.FunctionDef):
+                            for n in ast.walk(x):
+                                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+                                    if n.id in defs or n.id in classes:
+                                        asked.setdefault(n.id, f)
+                                        todo.append(n.id)
+                                    elif n.id not in safe:
+                                        raise Refused("the class %s uses %s, which comes from outside" % (f, n.id))
+                    continue
+                if defs[f].decorator_list:
+                    raise Refused("%s is decorated" % f)
+                bare, gone = without_notes(defs[f], known, makes if f == name else None)
+                notes.extend(gone)
+                keep[f] = bare
+                units.append((f, bare))
                 continue
-            if defs[f].decorator_list:
-                raise Refused("%s is decorated" % f)
-            keep[f] = defs[f]
-            units.append((f, defs[f]))
-            continue
-        f, node = units.pop()
-        outside = outside_names(node)
-        why = rewritten_names(node)
-        if why:
-            raise Refused("%s cannot be traced: %s" % (f, why))
-        bases = {id(x.value): x.attr for x in ast.walk(node)
-                 if isinstance(x, ast.Attribute) and isinstance(x.value, ast.Name)}
-        plain_errors = os_error_plain(node)
-        for n in ast.walk(node):
-            if running and isinstance(n, (ast.Import, ast.ImportFrom)):
-                pure = (all(a.name in PURE for a in n.names) if isinstance(n, ast.Import) else
-                        n.level == 0 and n.module in PURE and all(a.name != "*" for a in n.names))
-                bound = [a.asname or a.name.split(".")[0] for a in n.names]
-                if not pure or any(b in library or b in local or b in foreign for b in bound):
+            f, node = units.pop()
+            here = f
+            above = {id(n.func.value) for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                     and isinstance(n.func.value, ast.Call) and not n.func.value.args and not n.func.value.keywords
+                     and isinstance(n.func.value.func, ast.Name) and n.func.value.func.id == "super"} if "." in f else set()
+            parents = {id(n.func) for n in ast.walk(node) if isinstance(n, ast.Call) and id(n) in above}     # super().m(..)
+            outside = outside_names(node)
+            why = rewritten_names(node)
+            if why:
+                raise Refused("%s cannot be traced: %s" % (f, why))
+            bases = {id(x.value): x.attr for x in ast.walk(node)
+                     if isinstance(x, ast.Attribute) and isinstance(x.value, ast.Name)}
+            plain_errors = os_error_plain(node)
+            for n in ast.walk(node):
+                if running and isinstance(n, (ast.Import, ast.ImportFrom)):
+                    pure = (all(a.name in PURE for a in n.names) if isinstance(n, ast.Import) else
+                            n.level == 0 and n.module in PURE and all(a.name != "*" for a in n.names))
+                    bound = [a.asname or a.name.split(".")[0] for a in n.names]
+                    if not pure or any(b in library or b in local or b in foreign for b in bound):
+                        raise Refused("%s contains %s" % (f, type(n).__name__))
+                    local.update((b, n) for b in bound)
+                    continue
+                if isinstance(n, UNSAFE_NODES) and not isinstance(n, ast.Nonlocal):
                     raise Refused("%s contains %s" % (f, type(n).__name__))
-                local.update((b, n) for b in bound)
-                continue
-            if isinstance(n, UNSAFE_NODES) and not isinstance(n, ast.Nonlocal):
-                raise Refused("%s contains %s" % (f, type(n).__name__))
-            if isinstance(n, ast.FunctionDef) and n is not node and n.decorator_list:
-                raise Refused("%s contains the decorated function %s" % (f, n.name))
-            if not running and isinstance(n, ast.Compare) and any(isinstance(o, (ast.Is, ast.IsNot)) for o in n.ops) and not all(
-                    isinstance(x, ast.Constant) and x.value is None for x in n.comparators):
-                raise Refused("%s uses 'is' on something other than None, which can tell a traced value "
-                              "from a real one" % f)
-            if isinstance(n, ast.Attribute) and n.attr.startswith("__") and not (running and n.attr in ("__name__", "__qualname__")):
-                raise Refused("%s reads the attribute %s" % (f, n.attr))
-            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in outside:
-                if n.id in defs or n.id in classes:
-                    todo.append(n.id)
-                elif n.id in stateful or n.id in consts:
-                    take_const(n.id, f)
-                elif n.id in library:
-                    # the statement may import other things too: only pure modules may be on it
-                    stmt = library[n.id]
-                    if isinstance(stmt, ast.Import) and any(a.name not in pure for a in stmt.names):
-                        raise Refused("%s uses %s, imported on a line that also imports other modules" % (f, n.id))
-                    part = bases.get(id(n))
-                    whole = [a.name for a in stmt.names if isinstance(stmt, ast.Import) and a.asname is None and a.name.startswith(n.id + ".")]
-                    if whole and part and part not in [w.split(".")[1] for w in whole]:
-                        raise Refused("%s uses %s.%s, and the file imports only %s" % (f, n.id, part, whole[0]))
-                    keep["import " + n.id] = stmt
-                elif n.id in foreign:
-                    take_foreign(n.id, f, bases.get(id(n)))
-                elif n.id not in safe and n.id not in plain_errors and not missing(n.id):
-                    raise Refused("%s uses %s, which comes from outside the function" % (f, n.id))
+                if isinstance(n, ast.FunctionDef) and n is not node and n.decorator_list:
+                    raise Refused("%s contains the decorated function %s" % (f, n.name))
+                if not running and isinstance(n, ast.Compare) and any(isinstance(o, (ast.Is, ast.IsNot)) for o in n.ops) and not all(
+                        isinstance(x, ast.Constant) and x.value is None for x in n.comparators):
+                    raise Refused("%s uses 'is' on something other than None, which can tell a traced value "
+                                  "from a real one" % f)
+                if isinstance(n, ast.Attribute) and n.attr.startswith("__") and not (
+                        n.attr == "__init__" and id(n.value) in above) and not (running and n.attr in ("__name__", "__qualname__")):
+                    raise Refused("%s reads the attribute %s" % (f, n.attr))
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in outside:
+                    if n.id in defs or n.id in classes:
+                        asked.setdefault(n.id, f)
+                        todo.append(n.id)
+                    elif id(n) in parents:
+                        pass
+                    elif n.id in stateful or n.id in consts:
+                        take_const(n.id, f)
+                    elif n.id in library:
+                        # the statement may import other things too: only pure modules may be on it
+                        stmt = library[n.id]
+                        if isinstance(stmt, ast.Import) and any(a.name not in pure for a in stmt.names):
+                            raise Refused("%s uses %s, imported on a line that also imports other modules" % (f, n.id))
+                        part = bases.get(id(n))
+                        whole = [a.name for a in stmt.names if isinstance(stmt, ast.Import) and a.asname is None and a.name.startswith(n.id + ".")]
+                        if whole and part and part not in [w.split(".")[1] for w in whole]:
+                            raise Refused("%s uses %s.%s, and the file imports only %s" % (f, n.id, part, whole[0]))
+                        keep["import " + n.id] = stmt
+                    elif n.id in foreign:
+                        take_foreign(n.id, f, bases.get(id(n)))
+                    elif n.id not in safe and n.id not in plain_errors and not missing(n.id):
+                        raise Refused("%s uses %s, which comes from outside the function" % (f, n.id))
+    except Refused as e:
+        raise refuse(e, here)
     why = names_check.python(tree, keep.values())
     if why:
         raise Refused(why)
@@ -1922,14 +2202,33 @@ def gate_python(text, name, foreign=None, needs=None, names=None, running=False)
     brought = {k[7:] for k in keep if k.startswith("import ")}
     dates = any(b in foreign for b in brought) or any(
         isinstance(x, ast.Name) and x.id in ("date", "datetime") for n in units for x in ast.walk(n))
-    why = reaches_out(units, dict(local, **{b: library[b] for b in brought if b in library}), dates)
+    bound = dict(local, **{b: library[b] for b in brought if b in library})
+    why = reaches_out(units, bound, dates)
     if why:
-        raise Refused("the function reaches outside itself: " + why)
+        e = Refused("the function reaches outside itself: " + why)
+        for c in units if wires else []:            # one method of a class alone may be the reason
+            for m in c.body if isinstance(c, ast.ClassDef) else []:
+                if isinstance(m, ast.FunctionDef) and reaches_out([m], bound, dates):
+                    refuse(e, "%s.%s" % (c.name, m.name))
+        raise e
     lines = text.split("\n")
-    wanted = set()
-    for node in keep.values():
-        first = min([node.lineno] + [d.lineno for d in getattr(node, "decorator_list", [])])
-        wanted.update(range(first - 1, node.end_lineno))
+
+    def span(node):
+        return range(min([node.lineno] + [d.lineno for d in getattr(node, "decorator_list", [])]) - 1, node.end_lineno)
+    wanted = {i for node in keep.values() for i in span(node)}
+    dropped = [x for c in keep.values() if isinstance(c, ast.ClassDef) for x in classes[c.name].body
+               if (x.lineno, x.col_offset) not in {(y.lineno, y.col_offset) for y in c.body}]
+    blank_notes(lines, notes)
+    gone_ = {i for x in dropped for i in span(x)}
+    used = {i for c in keep.values() if isinstance(c, ast.ClassDef) for x in c.body for i in span(x) if not isinstance(x, ast.Pass)}
+    used |= {c.lineno - 1 for c in keep.values() if isinstance(c, ast.ClassDef)}
+    if gone_ & used:
+        raise Refused("two parts of a class stand on one line, and one of them is outside this version")
+    for i in gone_:
+        lines[i] = ""
+    for names_, nodes, why in wired:
+        at = nodes[-1]
+        lines[at.lineno - 1] = " " * at.col_offset + " = ".join(names_ + ["%s(%s)" % (WIRE, json.dumps(why[:300]))])
     return "\n".join(l if i in wanted else "" for i, l in enumerate(lines))
 
 
@@ -1989,7 +2288,7 @@ class PythonTracer:
     def __init__(self, text, fn, work):
         source = SOURCE[0]
         needs = set()
-        text = gate_python(text, fn["name"], local_imports(ast.parse(text), source) if source else None, needs)
+        text = gate_python(text, fn["name"], local_imports(ast.parse(text), source) if source else None, needs, wires=True)
         self.path = os.path.join(work, "unit.py")
         with open(self.path, "w", encoding="utf-8") as fh:
             fh.write(text)
@@ -2016,7 +2315,7 @@ class PythonTracer:
                     raise Refused("the file %s does not parse: %s" % (os.path.basename(files[module]), e.msg))
                 try:
                     gated = gate_python(other, None, local_imports(tree, files[module]), needs,
-                                        names=sorted(wanted[module]))
+                                        names=sorted(wanted[module]), wires=True)
                 except Refused as e:
                     raise Refused("in %s: %s" % (os.path.basename(files[module]), e))
                 done[module] = frozenset(wanted[module])
@@ -4490,6 +4789,8 @@ def check_once(text, lang, name, spec=None, max_paths=200, timeout_ms=4000, extr
         """An argument as a person would write it, from the flat inputs it was built from."""
         if isinstance(sh, int):
             return shown(values[sh])
+        if sh[0] == "default":
+            return "(left out)"
         if sh[0] == "tuple":
             return [rebuilt(x, values) for x in sh[1]]
         if sh[0] == "any":
@@ -4503,7 +4804,8 @@ def check_once(text, lang, name, spec=None, max_paths=200, timeout_ms=4000, extr
             return items
         if sh[0] == "make":
             return "%s(%s)" % (sh[1], ", ".join(json.dumps(rebuilt(x, values)) for _, x in sh[2]))
-        return {f: rebuilt(x, values) for f, x in sh[2]}
+        return dict({f: rebuilt(x, values) for f, x in sh[2]}, **{f: "(left out)" for f in (
+                classes[sh[1]].get("left", []) if sh[0] == "obj" else [])})
 
     def named(values):
         if composite:
@@ -4668,6 +4970,8 @@ def check_once(text, lang, name, spec=None, max_paths=200, timeout_ms=4000, extr
             if "fail" in trace["outcome"]:
                 kind, at = trace["outcome"]["fail"], trace["outcome"].get("line") or None
                 allowed = False
+                was = kind              # `raises ValueError` also speaks of the classes that extend it, as `except` does
+                kind = next((k for k in [kind] + trace["outcome"].get("extends", []) if k in raises), kind)
                 if kind in raises:
                     text_, cond = raises[kind]
                     last = path.segments[-1]
@@ -4679,13 +4983,13 @@ def check_once(text, lang, name, spec=None, max_paths=200, timeout_ms=4000, extr
                         else:
                             r2, bad = solve([st["exact"] for st in path.steps] + [z3.Not(cond(env))])
                             out = tracer.run(bad, plain=True)["outcome"] if r2 == z3.sat else {}
-                            if out.get("fail") == kind:
+                            if out.get("fail") == was:
                                 grounded = [ground(k_, v) for k_, v in zip(kinds, bad)]
                                 s2 = z3.Solver()
                                 s2.set("timeout", timeout_ms)
                                 s2.add(cond(dict(consts, **{p: build(sh, grounded, classes) for p, sh in zip(params, shape)})))
                                 if s2.check() == z3.unsat:
-                                    failures.append({"inputs": named(bad), "outcome": kind, "line": at,
+                                    failures.append({"inputs": named(bad), "outcome": was, "line": at,
                                                      "clause": "raises %s: %s" % (kind, text_),
                                                      "evidence": "the real function was run on this input and "
                                                                  "raised although the condition does not hold"})
@@ -4698,21 +5002,21 @@ def check_once(text, lang, name, spec=None, max_paths=200, timeout_ms=4000, extr
                     allowed = True
                     raised.add(kind)
                 if not allowed:
-                    failures.append({"inputs": named(values), "outcome": kind, "line": at,
+                    failures.append({"inputs": named(values), "outcome": was, "line": at,
                                      "evidence": "the real function was run on this input and failed"})
                     break
             all_steps = path.steps
             for seg in path.segments:
                 ssig = seg.signature
                 for i in range(len(ssig)):
-                    covered.add((seg.start, ssig[:i + 1]))
+                    covered.add((seg.key, ssig[:i + 1]))
                 try:
                     assume = [] if seg.assume_env is None else assumed(seg.start, seg.assume_env)
                 except Exception as e:
                     return {"function": name, "status": "invalid_specification",
                             "reason": "invariant at line %s: %s" % (seg.start, str(e)[:160])}
                 local = [st["local"] for st in seg.steps]
-                ident = (seg.start, ssig, seg.end[0], seg.end[1] if seg.end[0] == "cut" else None)
+                ident = (seg.key, ssig, seg.end[0], seg.end[1] if seg.end[0] == "cut" else None)
                 if ident not in done:
                     done.add(ident)
                     if seg.end[0] == "cut":
@@ -4821,13 +5125,13 @@ def check_once(text, lang, name, spec=None, max_paths=200, timeout_ms=4000, extr
                     if tag[0] == "assume":
                         continue            # what a callee's contract gives: not a decision of this function
                     if tag[0] == "pin":
-                        vals = pinned.setdefault((seg.start, ssig[:i]), set())
+                        vals = pinned.setdefault((seg.key, ssig[:i]), set())
                         vals.add(tag[2])
-                        flipped = (seg.start, ssig[:i], frozenset(vals))
+                        flipped = (seg.key, ssig[:i], frozenset(vals))
                         other_local = [st["pinned"][1] != value(v) for v in vals]
                         other_exact = [st["pinned"][0] != value(v) for v in vals]
                     else:
-                        flipped = (seg.start, ssig[:i] + ((tag[0], tag[1], not tag[2]),))
+                        flipped = (seg.key, ssig[:i] + ((tag[0], tag[1], not tag[2]),))
                         other_local, other_exact = [z3.Not(st["local"])], [z3.Not(st["exact"])]
                         if flipped in covered:
                             pending.pop(flipped, None)
@@ -4882,6 +5186,9 @@ def check_once(text, lang, name, spec=None, max_paths=200, timeout_ms=4000, extr
             report["relies_on_contracts"] = sorted(relied)
         if failures:
             report.update(status="counterexample_confirmed", failures=failures)
+        elif traces and all("skip" in t["outcome"] for t in traces):
+            report.update(status="inconclusive", reason=(
+                "no object could be made: the constructor accepted none of the values that were tried, so nothing was run"))
         elif feedback:
             report.update(status="inconclusive", feedback=feedback,
                           reason="an invariant does not do its job; see feedback")
@@ -4919,6 +5226,10 @@ def check_once(text, lang, name, spec=None, max_paths=200, timeout_ms=4000, extr
                 "every explored path holds, but the function changes a list, dict or object it was given and "
                 "has several of the same type; calls in which two of them are the same object were not explored. "
                 "If they are never the same, say so: 'requires: separate(a, b)'"))
+        elif ["default"] in kinds_in:
+            report.update(status="inconclusive", reason=(
+                "every explored path holds with %s left at the default or empty; other values were not considered, so this is "
+                "not a proof" % ", ".join(p for p, k in zip(params, kinds_in) if k == ["default"])))
         elif sequences:
             report.update(status="bounded_no_violation", reason=(
                 "every explored path holds, but a parameter that can hold any type was tried with a few kinds of "
@@ -4927,9 +5238,10 @@ def check_once(text, lang, name, spec=None, max_paths=200, timeout_ms=4000, extr
                 "this is not a proof" % (sequences[0], SEQ)))
         elif any(classes[c]["mode"] == "init" for c in made):
             report.update(status="inconclusive", reason=(
-                "every path holds for objects as their constructor builds them (%s); other states such an "
+                "every path holds for objects as their constructor builds them (%s%s); other states such an "
                 "object can reach were not considered, so this is not a proof for the method in general"
-                % ", ".join(sorted({c for c in made if classes[c]["mode"] == "init"}))))
+                % (", ".join(sorted({c for c in made if classes[c]["mode"] == "init"})), "".join(
+                    ", with the default of %s" % ", ".join(classes[c]["left"]) for c in sorted(set(made)) if classes[c].get("left")))))
         else:
             holds = "and every ensures clause holds" if ensures else "(there is no ensures clause, so nothing is said about the result)"
             report.update(status="paths_proved", reason=(
@@ -4954,7 +5266,7 @@ def check_once(text, lang, name, spec=None, max_paths=200, timeout_ms=4000, extr
         return report
 
 
-VERSION = "universal-27"
+VERSION = "universal-28"
 SETTLED = ("model_proved", "tool_proved", "counterexample_confirmed", "invalid_specification", "vacuous", "unchecked")
 
 

@@ -45,7 +45,7 @@ A contract is a comment directly above the function, in every language:
 - At a loop head only the invariant is known. Repeat in it every fact the rest of the function needs: the relevant `requires` clauses, what earlier checks and earlier loops established, and relations between lengths, even for lists that never change.
 - Several `raises` lines for one exception type are alternatives: the function may raise it when any of them holds.
 - A long function without loops can be cut between statements with a checked comment, `# assert: 0 <= count and count <= 3`, directly above a statement: what follows is then proved from the assertion alone.
-- Prefer a `@dataclass` with typed fields for an object the logic works on: a method of such a class can be proved for every object. With a hand-written `__init__` only failures can be shown, not proofs.
+- Prefer a `@dataclass` with typed fields for an object the logic works on: a method of such a class can be proved for every object. With a hand-written `__init__` only failures can be shown, not proofs. An optional argument of another type, and `*args`/`**kwargs`, are left out in every run: failures are found, but nothing is proved for other values.
 - An exception the function raises on purpose is part of its behaviour. State when: `# raises ValueError: amount > balance`. The function may then raise it only when that condition holds on entry.
 - A float can be NaN or infinite. State the range the callers guarantee (`# requires: 0.0 <= p and p <= 1.0`); a clause such as `x == x` excludes NaN.
 - A function that changes a list, dict or object it was given cannot be proved if it takes two arguments of that same type. Return a new value instead where the request allows it.
