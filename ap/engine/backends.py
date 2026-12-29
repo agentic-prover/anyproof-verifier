@@ -1055,8 +1055,9 @@ QUICK = ("cbmc", "jbmc", "kani", "esbmc")
 
 # Verifiers that prove, asked by default but after all others and only about what those leave open (or cover only inside
 # limits), with the seconds each may take for one function. Each was given hundreds of false contracts first and proved none
-# (docs/engineering/attacks/provers.py); the other installed provers added nothing to these and run when they are named.
-LAST = {"flux": 30, "verus": 30, "creusot": 40, "openjml": 10, "cpachecker": 20, "ultimate": 30}
+# (docs/engineering/attacks/provers.py and other_languages.py); the other installed provers added nothing to these and run when they are named.
+LAST = {"flux": 30, "verus": 30, "creusot": 40, "openjml": 10, "cpachecker": 20, "ultimate": 30,
+        "gobra": 40, "stainless": 60, "liquidhaskell": 20, "gnatprove": 30}
 
 
 def active(lang, chosen=None):

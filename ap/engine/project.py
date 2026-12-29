@@ -508,14 +508,24 @@ def hybrid(text, lang, report, path, specs, chosen="auto"):
             # no tracer runs this function: the test runner of the language runs the real function
             # on the proposed input, and only a failing run makes it a failure
             from . import testing
+            passed = []
             for i in items:
-                got = testing.confirm(text, lang, e["name"], specs.get(e["name"]), i["inputs"])
+                got = testing.confirm(text, lang, e["name"], specs.get(e["name"]), i["inputs"], passed)
                 if got:
                     res = {"status": "counterexample_confirmed", "reason": "", "failures": [dict(
                         got, evidence="proposed by %s; the real function was run on this input" % e["backend"]["tool"])]}
                     i["replay"] = "failed"
                     i["reason"] = i["reason"].replace("not replayable", "it failed")
                     break
+            every = [i for i in (e.get("backend") or {}).get("failures", [])]
+            if traced[e["name"]][0] == "tested_no_violation" and every and len(passed) == len(every) and backends.comes_last(
+                    next(b for b, _ in tools if b.name == e["backend"]["tool"]), chosen):
+                # a prover without a proof always names an input. It was run and is fine, so the function is as tested as before.
+                for i in items:
+                    i["replay"], i["reason"] = "passed", i["reason"].replace("not replayable", "it did not fail")
+                e["status"] = "tested_no_violation"
+                traced[e["name"]] = ("tested_no_violation", "%s. %s did not prove it; what it suspected was run and did not fail (%s)" % (
+                    (traced[e["name"]][1] or "").rstrip(". "), e["backend"]["tool"], ", ".join("%s=%s" % x for x in every[0]["inputs"].items())))
         if res.get("status") == "counterexample_confirmed":
             e["universal"] = {k: v for k, v in res.items() if k != "function"}
             e["found_by"] = e["backend"]["tool"]

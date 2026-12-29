@@ -71,9 +71,10 @@ from . import procs, langtest      # noqa: E402
 RUNNERS.update({name: other(name) for name in list(langtest.LANGUAGES) + list(langtest.EXTRA)})
 
 
-def confirm(text, lang, name, spec, inputs):
+def confirm(text, lang, name, spec, inputs, seen=None):
     """Run the real function on one proposed input. The failure, or None when the run did not fail
-    (or the language has no runner that takes a given input)."""
+    (or the language has no runner that takes a given input). `seen`, a list, gets the inputs that ran, met the requires
+    clauses and did not fail."""
     from . import langtest
     if lang == "python":
         try:
@@ -97,6 +98,8 @@ def confirm(text, lang, name, spec, inputs):
         return None
     got = langtest.test(plug, text, name, spec, given=[case])
     f = got.get("failure")
+    if seen is not None and not f and got.get("ran") and not got.get("skipped") and not got.get("unread"):
+        seen.append(inputs)
     return {"inputs": f["inputs"], "outcome": f["outcome"], "clause": f.get("clause")} if f else None
 
 

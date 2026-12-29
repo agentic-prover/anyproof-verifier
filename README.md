@@ -144,6 +144,7 @@ A check asks these without being told to, when they are installed:
 - C++: the own method and ESBMC.
 - Java: the own method and JBMC. For what is still open: OpenJML.
 - Rust: the own method and Kani. For what is still open: Flux, Verus, then Creusot.
+- Go, Haskell, Scala, Ada: generated inputs first. For what these do not break: Gobra, LiquidHaskell, Stainless, GNATprove.
 - Dafny, Lean 4, Move and Solidity: the tool of the language.
 
 The later ones take up to 40 seconds for a function, so they do not run right after an edit, only in a check that you or the agent

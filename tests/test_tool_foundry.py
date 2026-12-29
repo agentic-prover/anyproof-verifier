@@ -134,7 +134,7 @@ class Fuzzer(unittest.TestCase):
         self.assertEqual(f["outcome"], "returns -5")
 
     def test_confirmation_through_the_proposed_shared_change(self):
-        with mock.patch.object(testing, "confirm", lambda text, lang, name, spec, inputs: tool.confirm(text, name, spec, inputs)):
+        with mock.patch.object(testing, "confirm", lambda text, lang, name, spec, inputs, seen=None: tool.confirm(text, name, spec, inputs)):
             f = check(SOURCE)["Vault.larger"]
         self.assertEqual(f["status"], "counterexample_confirmed", f)
 
