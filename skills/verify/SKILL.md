@@ -23,6 +23,7 @@ A contract is a comment directly above the function, in every language:
 
 ## Reading a result
 
+- the contract says little: a function that always returns 0 (or false, an empty list, ...) meets it too: the verdict beside it is right and means little. Ask when that answer is correct, and add the clause that says so (`result != 0 or n == 0`), if the request promises it. If the request promises no more, leave it.
 - FAILS (input reproduced): the real function was run on the input shown and failed or broke its contract. Fix the code. If that input is not meant to be accepted, add the precondition the callers really guarantee, then check that the callers do. Where a C contract does not say how long an array is, the result names the missing line and what would follow with it: add that line only after you have checked that every caller passes such an array.
 - proved on every path of the real code (traced execution): holds for every input the types and `requires` clauses allow. It trusts the tracer's table of operator meanings and the solver; it is not a kernel-checked proof. Termination of loops is not claimed. Say "proved on every path".
 - fails on an input whose type was guessed: the function declares no types, and AnyProof tried values of the types its code suggests. Write the types

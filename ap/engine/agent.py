@@ -75,7 +75,7 @@ def compact(report, limit=40):
         if f.get("universal"):
             u = f["universal"]
             row["traced_execution"] = {k: u[k] for k in ("status", "reason", "failures", "feedback", "paths",
-                                                         "loops_with_invariants", "if_added") if u.get(k)}
+                                                         "loops_with_invariants", "if_added", "weak_contract") if u.get(k)}
         props = []
         for p in f.get("properties", []):
             item = {k: p[k] for k in ("id", "status", "claim", "inputs", "outcome", "evidence", "reason") if
@@ -205,6 +205,10 @@ def brief(report, only=None):
         lines.append("  no 'ensures:' line: %s. Only crashes were looked for. To have the result checked, write what the request promises "
                      "about it directly above the function, as a condition: %s ensures: result >= 0 and len(xs) == n" % (
                          ", ".join(silent), "#" if report["path"].endswith((".py", ".rb", ".jl", ".R", ".ex", ".pl", ".sh")) else "//"))
+    little = [(f["name"], f["universal"]["weak_contract"].split(": ", 1)[1]) for f in report["functions"][:12] if (f.get("universal") or {}).get("weak_contract")]
+    if little:
+        lines.append("  the contract says little: %s. If the request promises more, add the clause that rules this answer out (when is it right?); otherwise leave it."
+                     % "; ".join("%s (%s)" % x for x in little[:4]))
     urgent = dict(report, functions=[f for f in report["functions"] if f["status"] in
                                      ("counterexample_confirmed", "vacuous", "invalid_specification")])
     later = dict(report, chosen_method=None, functions=[f for f in report["functions"] if f["status"] in ("potential_counterexample", "guessed_failure")

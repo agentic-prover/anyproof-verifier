@@ -283,8 +283,15 @@ def _one_function(a):
     """The check of one function. Where a C function reads outside an array whose length its contract leaves open, it is
     checked once more with that length stated. The verdict stays the failure: only the people who call the function can
     say whether the longer array is always given. What would follow is told beside it."""
+    from . import weak
     res = _check_function(a)
     text, lang, name, spec = a[:4]
+    try:
+        said = weak.note(_proof_alone, a, res)
+        if said:
+            res["weak_contract"] = said
+    except Exception:           # a note beside the verdict: without it the verdict is the same
+        pass
     fails = res.get("failures") or []
     if lang != "c" or res.get("status") != "counterexample_confirmed" or not fails or any(
             x.get("outcome") != "ub:out-of-bounds" for x in fails) or os.environ.get("ANYPROOF_TESTED_ONLY"):
@@ -300,6 +307,23 @@ def _one_function(a):
     except Exception:           # the verdict does not depend on this
         pass
     return res
+
+
+def _proof_alone(a):
+    """The proof step of `_check_function` on the text as it is given, for at most three seconds (one after an edit).
+    A cut out of the file is made by the caller: `slices` reads the file on disk, not this text."""
+    from . import universal
+    text, lang, name, spec, max_paths, _, source = a[:7]
+    kept, end = os.environ.get("ANYPROOF_FUNCTION_SECONDS"), 1 if os.environ.get("ANYPROOF_QUICK") else 3
+    os.environ["ANYPROOF_FUNCTION_SECONDS"] = str(end)
+    universal.SOURCE[0] = source
+    try:
+        return universal.check(text, lang, name, spec, max_paths, 1000)
+    finally:
+        if kept is None:
+            os.environ.pop("ANYPROOF_FUNCTION_SECONDS", None)
+        else:
+            os.environ["ANYPROOF_FUNCTION_SECONDS"] = kept
 
 
 def _check_function(a):
@@ -899,8 +923,9 @@ def render(report, verbose=False, out=None):
     for f in report["functions"]:
         st = f["status"]
         if st in QUIET and not verbose:
-            if f.get("contract_note"):
-                print("%s:%s %s: %s" % (name, f.get("line") or "?", f["name"], f["contract_note"]), file=out)
+            for said in (f.get("contract_note"), (f.get("universal") or {}).get("weak_contract")):
+                if said:
+                    print("%s:%s %s: %s" % (name, f.get("line") or "?", f["name"], said), file=out)
             continue
         line = f.get("line")
         traced = (f.get("universal") or {}).get("status") == st
@@ -928,6 +953,8 @@ def render(report, verbose=False, out=None):
             for item in extra["failures"]:
                 print("      with %s -> %s%s" % (json.dumps(item["inputs"]), item["outcome"],
                                                  " breaks '%s'" % item["clause"] if item.get("clause") else ""), file=out)
+        if u.get("weak_contract"):
+            print("    %s" % u["weak_contract"], file=out)
         for case in u.get("cases", []) if st == "paths_proved" else []:
             print("    %s" % case, file=out)
         w = u.get("without_contract")

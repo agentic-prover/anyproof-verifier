@@ -177,7 +177,7 @@ class EveryFunctionIsNamed(unittest.TestCase):
     FILES = {
         "o.c": ("char *dup(const char *s) { return 0; }\nint f(int a) { return a; }\n", {"dup", "f"}),
         "o.rs": ("pub struct Q { n: i32 }\nimpl Q { pub fn n(&self) -> i32 { self.n } }\npub fn n(x: i32) -> i32 { x }\n"
-                 "#[cfg(test)]\nmod tests {\n    #[test]\n    fn works() { }\n}\n", {"Q.n", "n"}),
+                 "#[cfg(test)]\nmod tests {\n    #[test]\n    fn works() { }\n}\n", {"Q::n", "n"}),
         "O.java": ("public class O {\n  int n;\n  O() { n = 1; }\n  static int f(int a) { return a; }\n  interface S { default int two() { return 2; } }\n}\n",
                    {"O", "f", "S.two"}),
         "o.cpp": ("template <class T> T mx(T a, T b) { return a > b ? a : b; }\nint f(int a) { return a; }\n", {"mx", "f"}),
