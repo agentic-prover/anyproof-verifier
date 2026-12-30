@@ -66,22 +66,20 @@ def spec_above(lines, line, lang, inside=(), read=None):
     read = set() if read is None else read
     i = line - 2
     while i >= 0 and LEAD.match(lines[i]):
-        m = CLAUSE.match(lines[i])
-        if m:
-            spec.setdefault(m.group(1), []).insert(0, m.group(2))
-            read.add(i + 1)
-        elif unread.loose(lines[i]):
-            kind, clause = unread.loose(lines[i])
-            spec.setdefault(kind, []).insert(0, clause)
-            read.add(i + 1)
-        else:
-            m = RAISES.match(lines[i])
-            if m:
-                read.add(i + 1)
-                kind = m.group(1) if ":" in m.group(1) else FAILURE.get(lang, "") + m.group(1)
+        known = []
+        for part in reversed(unread.pieces(lines[i])):          # the lines are read upwards
+            m, other, error = CLAUSE.match(part), unread.loose(part), RAISES.match(part)
+            known.append(bool(m or other or error))
+            if m or other:
+                kind, clause = m.groups() if m else other
+                spec.setdefault(kind, []).insert(0, clause)
+            elif error:
+                kind = error.group(1) if ":" in error.group(1) else FAILURE.get(lang, "") + error.group(1)
                 # several lines for one exception type are alternatives
-                known = spec.setdefault("raises", {})
-                known[kind] = m.group(2) if kind not in known else "(%s) or (%s)" % (m.group(2), known[kind])     # read upwards
+                raises = spec.setdefault("raises", {})
+                raises[kind] = error.group(2) if kind not in raises else "(%s) or (%s)" % (error.group(2), raises[kind])
+        if all(known):          # a line of which one part was not understood is named as not read
+            read.add(i + 1)
         i -= 1
     for i, kind, clause in unread.in_docstring(inside):
         read.add(i)

@@ -22,6 +22,38 @@ EXACT = re.compile(r"^(requires|ensures|raises\s+\S+)$")
 PROVED = ("model_proved", "paths_proved", "tool_proved", "bounded_proof", "conditional")
 
 
+START = r"(?:anyproof\s*:?\s*)?@?(?:requires|ensures|raises\s+[A-Za-z_][\w:.-]*)\s*:(?!:)"
+FIRST = re.compile(r"^\s*%s?\s*%s" % (MARK, START), re.I)
+NEXT = re.compile(r"(?:#+|//+!?|--+|;+|%%+|\(\*+|/\*+)\s*%s" % START, re.I)
+
+
+def pieces(line):
+    """The contract lines written on one line: `# requires: n > 0 # ensures: result > 0` is two. A second one inside a text in
+    quotes, or behind a sentence, is not one."""
+    if not FIRST.match(line):
+        return [line]
+    out, at, quote, i = [], 0, None, FIRST.match(line).end()
+    words = False               # behind a `#` that starts no clause: an explanation, where ' is an apostrophe
+    while i < len(line):
+        c = line[i]
+        if quote:
+            if c == "\\":
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c in "\"'" and not words and line.find(c, i + 1) >= 0:
+            quote = c
+        else:
+            m = NEXT.match(line, i)
+            if m:
+                out.append(line[at:i].rstrip())
+                at, i, words = i, m.end(), False
+                continue
+            words = words or c == "#"
+        i += 1
+    return out + [line[at:]]
+
+
 def loose(line):
     """(kind, clause) of a comment line that is a contract in a slightly different spelling: `Ensures:`, `@ensures:`."""
     m = LOOSE.match(line)
@@ -56,7 +88,7 @@ def in_docstring(rows):
     """[(line number, kind, clause)] of a docstring. Without a comment sign only what looks like a condition is a
     clause: "Requires: numpy" is a sentence."""
     out = []
-    for i, x in rows:
+    for i, x in [(i, part) for i, x in rows for part in pieces(x)]:
         m = INSIDE.match(x)
         if m and (m.group(1) and m.group(2).islower() or CONDITION.search(m.group(3))):
             out.append((i, m.group(2).lower(), m.group(3)))

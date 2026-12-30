@@ -5,7 +5,7 @@ import shutil
 import tempfile
 import unittest
 
-from ap.engine import project
+from ap.engine import project, unread
 
 PROVED = ("paths_proved", "tool_proved", "model_proved", "bounded_proof")
 
@@ -236,6 +236,39 @@ int head(const int *p) { return p[0]; }
                 report = project.check_file(d, "a.c", fresh=True)
             self.assertIn(report["functions"][0]["status"], want, report)
             self.assertIn("p != NULL", report["specs"]["head"]["requires"][0])      # shown and locked as written
+
+
+class SeveralOnOneLine(unittest.TestCase):
+    """`# requires: n >= 1 # ensures: result == 5` was read as its first half, and the function was called proved."""
+
+    def spec(self, text, lang):
+        read = set()
+        return project.source_specs(text, lang, read), read
+
+    def test_pieces(self):
+        for line, n in (("# requires: a # ensures: b", 2), ("# requires: a# ensures: b", 2), ("// requires: a // ensures: b // raises E: c", 3),
+                        ("/* requires: a */ /* ensures: b */", 2), ("# ensures: result != '# ensures: x'", 1), ("# write it as # ensures: x > 0", 1),
+                        ("# requires: a  # the caller checks", 1), ("# ensures: result == n % 3", 1), ("# ensures: a // b == 1", 1),
+                        ("# ensures: result == 'it\\'s' # ensures: b", 2), ("-- requires: a -- ensures: b", 2), ("# requires: a # the caller's and the user's job # ensures: b", 2), ("% requires: a % ensures: b", 2)):
+            self.assertEqual(len(unread.pieces(line)), n, line)
+
+    def test_every_clause_is_read(self):
+        want = {"requires": ["n >= 1"], "ensures": ["result == 5"]}
+        self.assertEqual(self.spec("# requires: n >= 1 # ensures: result == 5\ndef f(n: int) -> int:\n    return n\n", "python"), ({"f": want}, {1}))
+        self.assertEqual(self.spec("// requires: n >= 1 // ensures: result == 5\nint f(int n) {\n    return n;\n}\n", "c"), ({"f": want}, {1}))
+        got, _ = self.spec('def f(n: int) -> int:\n    """A.\n\n    requires: n >= 1 # ensures: result == 5\n    """\n    return n\n', "python")
+        self.assertEqual(got, {"f": want})
+        got, _ = self.spec("# ensures: result >= 1 # ensures: result == n\n# ensures: result != 0\ndef f(n: int) -> int:\n    return n\n", "python")
+        self.assertEqual(got["f"]["ensures"], ["result >= 1", "result == n", "result != 0"])
+
+    def test_a_wrong_second_clause_is_found(self):
+        r = project.traced_report("# requires: n >= 1 # ensures: result == 5\ndef f(n: int) -> int:\n    return n\n", "python",
+                                  self.spec("# requires: n >= 1 # ensures: result == 5\ndef f(n: int) -> int:\n    return n\n", "python")[0], 4000)
+        self.assertEqual(r["functions"][0]["status"], "counterexample_confirmed")
+
+    def test_a_part_that_is_not_understood(self):
+        spec, read = self.spec("# requires: n >= 1 # Ensures: the best answer\ndef f(n: int) -> int:\n    return n\n", "python")
+        self.assertEqual((spec["f"], read), ({"requires": ["n >= 1"]}, set()))
 
 
 if __name__ == "__main__":
