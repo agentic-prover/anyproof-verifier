@@ -198,6 +198,7 @@ class HaskellReader(unittest.TestCase):
             self.assertIn(None, kinds(name), name)
             self.assertIn(word, " ".join(names(name)), name)
 
+    @unittest.skipUnless(find_tool("ghc"), "ghc is not installed")
     def test_only_a_short_list_of_imports_and_pragmas_is_run(self):
         lang = langtest.LANGUAGES["haskell"]
         body = "-- ensures: result == x\nf :: Int -> Int\nf x = x\n"

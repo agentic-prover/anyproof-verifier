@@ -36,5 +36,26 @@ class Unset(unittest.TestCase):
         self.assertEqual(got, {"minus": "inconclusive", "anded": "inconclusive", "later": "tool_proved", "first": "tool_proved"})
 
 
+class Strings(unittest.TestCase):
+    """WP takes the characters of a string literal for 0."""
+    WRONG = ['int f(int b) { return "abc"[1]; }', 'int f(int b) { char s[4] = "abc"; return s[1]; }', 'const char *const s = "abc";\nint f(int b) { return s[1]; }',
+             'const char s[4] = "abc";\nint g(void) { return s[1]; }\nint f(int b) { return g(); }', '#define S "abc"\nint f(int b) { return S[1]; }',
+             '#define G(x) \\\n  x "abc"[1]\nint f(int b) { G(return); }']
+
+    def test_which_functions_reach_one(self):
+        for text in self.WRONG:
+            self.assertTrue(backends.FramaC.strings(text, "f"), text)
+        self.assertFalse(backends.FramaC.strings('#include "a.h"\n// "abc"\nint g(void) { return "abc"[1]; }\nint f(int b) { return b == \'"\'; }', "f"))
+
+    def test_no_proof(self):
+        tool = backends.FramaC()
+        if not tool.detect():
+            self.skipTest("Frama-C is not installed")
+        for text in self.WRONG:
+            report = {"functions": [{"name": "f", "status": "unsupported"}], "specs": {"f": {"requires": [], "ensures": ["result == 0"]}}}
+            tool.assist_file(text, "c", report, "", {})
+            self.assertNotEqual(report["functions"][0]["status"], "tool_proved", text)
+
+
 if __name__ == "__main__":
     unittest.main()

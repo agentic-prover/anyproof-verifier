@@ -227,7 +227,7 @@ def digest(name, defs):
 
 class Plan:
     def __init__(self):
-        self.text, self.specs, self.made, self.refused, self.notes, self.sources = None, {}, {}, {}, {}, {}
+        self.text, self.specs, self.made, self.refused, self.notes, self.sources, self.meant = None, {}, {}, {}, {}, {}, {}
 
 
 def plan(text, specs, path):
@@ -266,6 +266,12 @@ def plan(text, specs, path):
         out.specs[name] = dict(spec, ensures=rest)
         # a contract without an ensures clause is reported as "nothing about the result was checked"
         out.specs[new] = dict(spec, ensures=rest or ["1 == 1"])
+        if not spec.get("raises"):
+            # what the function raises on purpose is no difference, as without the comparison; errors by accident are found where the function is checked alone
+            meant = {head(x.exc.func if isinstance(x.exc, ast.Call) else x.exc) for x in ast.walk(defs[name]) if isinstance(x, ast.Raise) and x.exc is not None} - {None}
+            if meant:
+                out.specs[new]["raises"] = {"raise:" + k: "True" for k in sorted(meant)}
+                out.meant[name] = ", ".join(sorted(meant))
         out.made[name] = (new, mine, head(defs[name].returns) == "float" if defs[name].returns is not None else False)
         used = {g for c in mine for g in called(c, defs)}
         if used & reached(name, defs):
@@ -363,6 +369,8 @@ def merged(report, p, text):
         if f["name"] in p.made:
             new, mine, nan = p.made[f["name"]]
             f = answer(f, by.get(new), new, mine, nan, text, last)
+            if f["name"] in p.meant and isinstance(f.get("reason"), str):
+                f["reason"] = f["reason"].replace("Each declared exception is raised only under its stated condition", "Exceptions the source raises on purpose are its stated behaviour, not failures: " + p.meant[f["name"]])
         if f["name"] in p.notes:
             f["contract_note"] = "; ".join(filter(None, [f.get("contract_note"), p.notes[f["name"]]]))
         out.append(f)

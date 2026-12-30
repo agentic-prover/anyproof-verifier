@@ -385,6 +385,9 @@ class Limit:
                 pass
 
 
+ASKS = {}        # the function that testing.allowed made of requires clauses that call functions of the file
+
+
 class Clause:
     """One clause as Python code. Inside old(...), a parameter name means its value on entry."""
 
@@ -411,7 +414,7 @@ class Clause:
             if isinstance(n, ast.Name) and n.id not in params and not n.id.startswith("__entry_") and n.id not in (
                     "result", "len", "abs", "min", "max", "all", "any", "range", "sum", "ord", "sorted", "set",
                     "list", "tuple", "str", "int", "bool", "float", "True", "False", "None", "enumerate", "zip",
-                    "reversed", "isinstance", "dict") and n.id not in NAMES and n.id not in self.bound(tree):
+                    "reversed", "isinstance", "dict") and n.id not in NAMES and n.id not in ASKS and n.id not in self.bound(tree):
                 raise SyntaxError("uses the name %s" % n.id)
             if isinstance(n, ast.Attribute) and n.attr.startswith("_"):
                 raise SyntaxError("uses a private attribute")
@@ -424,7 +427,7 @@ class Clause:
 
     def __call__(self, scope):
         # one namespace: a name inside all(... for ...) is looked up in the globals of the eval
-        return bool(eval(self.code, dict(NAMES, **scope)))
+        return bool(eval(self.code, dict(NAMES, **ASKS, **copy.deepcopy(scope)) if ASKS and ASKS.keys() & set(self.code.co_names) else dict(NAMES, **scope)))
 
 
 def show(v):
@@ -525,6 +528,7 @@ def main():
     prose = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}       # docstrings
     TEXTS.extend(sorted({n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and type(n.value) is str
                          and 0 < len(n.value) <= 60 and id(n) not in prose}))
+    ASKS.update({n: module.__dict__[n] for n in spec.get("asks", [])})
     raise_lines = {n.lineno for n in ast.walk(node) if isinstance(n, ast.Raise)} if node else set()
 
     def read(kind, text):

@@ -378,6 +378,49 @@ def used(text, func):
     return found | always if found else found
 
 
+# Functions of the C library whose model in CBMC 6.11 gave the value of the real library on every call that was compared
+# (docs/engineering/attacks/c_library.py), or left the value open. CBMC's own `fmod` gives 0.0 for every pair that was tried, `exp`, `log` and
+# `pow` are approximations stated as if they were exact, `fmin` and `fmax` mix up the zeros: a proof about one of them may be false.
+COMPARED = frozenset("""
+fabs fabsf floor floorf ceil ceilf trunc truncf round roundf rint rintf nearbyint nearbyintf sqrt sqrtf copysign copysignf isnan isinf
+isnormal signbit lrint llrint lround llround fma modf sin sinf cos cosf tolower toupper strcmp strcasecmp strncmp strncasecmp memcmp
+strlen strchr strrchr strcpy strncpy strcat strncat memcpy memmove memset strdup calloc atoi atol abs labs llabs imaxabs htonl ntohs htons
+ntohl __isnan __isinf __isnanf __isinff __signbit __signbitf __fpclassify __fpclassifyf __isnormal __isnormalf
+malloc free realloc alloca abort exit _exit __assert_fail __assert_rtn __assert assert printf puts putchar""".split())
+CHECKED_FORM = re.compile(r"^__(?:builtin___)?(\w+)_chk$")       # __memcpy_chk is memcpy with a size that is looked at; __builtin___memset_chk on a Mac
+
+
+def library(binary, cwd, words=None):
+    """The functions of the C library that a compiled program (before CBMC adds its own versions) needs and whose version in CBMC
+    was not found to agree with the real one. `words`: the names that can be reached; without it all count."""
+    if not tool("goto-instrument"):
+        return ["the library"]
+    try:
+        r = procs.call([tool("goto-instrument"), "--list-undefined-functions", binary], capture_output=True, text=True, timeout=60, cwd=cwd)
+    except (subprocess.TimeoutExpired, OSError):
+        r = None
+    if r is None or r.returncode or "Reading GOTO program" not in r.stdout + r.stderr:
+        return ["the library"]
+    out = []
+    for name in r.stdout.split("\n"):
+        name = name.strip()
+        if not re.fullmatch(r"[A-Za-z_]\w*", name) or name.startswith("__CPROVER") or words is not None and name not in words:
+            continue
+        plain = CHECKED_FORM.sub(r"\1", name)
+        plain = plain[10:] if plain.startswith("__builtin_") else plain
+        if plain not in COMPARED and name not in out:
+            out.append(name)
+    return out
+
+
+def words_of(text, func):
+    """The names that `func` can reach in a preprocessed file, more rather than less."""
+    return {w for x in used(text, func) for w in WORD.findall(x)}
+
+
+MODEL = "CBMC found nothing wrong, but it uses its own version of %s, which was not found to give what the C library gives"
+
+
 def any_state(r):
     """Whether a run that gives the variables outside functions every value reports nothing either, apart
     from loops that go on past the bound."""
@@ -501,6 +544,8 @@ def check(path, func, spec, options=None):
                     added = True
             if not added:
                 break
+        base = compiled(["clang", "-E", "-w"] + given + [path]) if len(linked) == 1 else None
+        models = library(binary, w, words_of(base, func) if base else None)
         assumed = ["pointers in the parameters are not null and point to one object each, in structures at most %d deep" % depth] if not sig[4] and (
             len(sig[2]) < len(sig[1]) or any(k is None for k in sig[2].values())) else []
         assumed += sizes
@@ -545,6 +590,8 @@ def check(path, func, spec, options=None):
                    missing=unsaid(sig, spec, failures))
     if outside:
         return out("inconclusive", "CBMC found nothing wrong, but the code of %s was not found, so that says little" % ", ".join(outside[:5]))
+    if models:
+        return out("inconclusive", MODEL % ", ".join(models[:5]))
     if not reached:
         return out("inconclusive", "CBMC found no input that meets the requires clauses and returns within %d loop iterations" % unwind)
     why = unsteady(path, func, given)

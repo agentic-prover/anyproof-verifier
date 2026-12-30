@@ -112,6 +112,11 @@ def blockers(text):
         why.append("a shift (CPAchecker does not check the shift amount)")
     if re.search(r"\b(float|double)\b|\d\.\d|\b\d+\.|(?<![\w.])\.\d", code):
         why.append("floating point (the range of a conversion to an integer is not checked)")
+    if re.search(r"\bsizeof\b(?!\s*\(\s*(?:unsigned\s+|signed\s+)?(?:char|short|int|long|long\s+long)\s*\))", code):
+        why.append("sizeof of something other than an integer type (CPAchecker takes a character constant for a char)")
+    if any(re.search(r"\\[x0-7uU]|[^\x00-\x7f]", c) and c != "'\\0'" or len(re.sub(r"\\.", "x", c)) != 3
+           for c in re.findall(r"/\*.*?\*/|//[^\n]*|\"(?:\\.|[^\"\\\n])*\"|('(?:\\.|[^'\\\n])*')", text, re.S) if c):
+        why.append("a character constant given by its number, or of several characters (CPAchecker takes '\\x80' for 128)")
     if '"' in code:
         why.append("a string literal (memory safety is not checked)")
     if re.search(r"\b(volatile|asm|__asm__|__asm|_Atomic)\b", code):

@@ -163,12 +163,18 @@ def plain_sort(s):
     return s.kind() in (z3.Z3_BOOL_SORT, z3.Z3_INT_SORT, z3.Z3_REAL_SORT, z3.Z3_SEQ_SORT)
 
 
+PLAIN = {}      # (context, id) -> a term without floats, kept alive so that the id stays its own
+
+
 def with_floats(formulas):
-    """The ids of all terms in which a float occurs. The terms must outlive the answer."""
+    """The ids of all terms in which a float occurs. The terms must outlive the answer. The formulas of one function share
+    most of their terms, so terms without floats are remembered: walking them for every question took most of the time."""
+    if len(PLAIN) > 200000:
+        PLAIN.clear()
     inside, done, stack = set(), set(), [(f, False) for f in formulas]
     while stack:
         t, children_done = stack.pop()
-        if t.get_id() in done:
+        if t.get_id() in done or (t.ctx_ref().value, t.get_id()) in PLAIN:
             continue
         below = [t.body()] if z3.is_quantifier(t) else t.children()
         if not children_done:
@@ -178,6 +184,8 @@ def with_floats(formulas):
         done.add(t.get_id())
         if t.sort().kind() in (z3.Z3_FLOATING_POINT_SORT, z3.Z3_ROUNDING_MODE_SORT) or any(x.get_id() in inside for x in below):
             inside.add(t.get_id())
+        else:
+            PLAIN[t.ctx_ref().value, t.get_id()] = t
     return inside
 
 

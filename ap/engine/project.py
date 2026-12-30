@@ -505,6 +505,22 @@ def second_opinion(text, lang, report, path, specs, chosen="auto", every=False):
     return report
 
 
+def _further(text, lang, name, spec, paths=400, seconds=20):
+    """The search of traced execution once more with room for more paths, for at most `seconds`."""
+    from . import universal
+    kept = os.environ.get("ANYPROOF_FUNCTION_SECONDS")
+    os.environ["ANYPROOF_FUNCTION_SECONDS"] = str(seconds)
+    try:
+        return universal.check(text, lang, name, spec, paths, 2000)
+    except Exception:           # the verdict so far stands
+        return {}
+    finally:
+        if kept is None:
+            os.environ.pop("ANYPROOF_FUNCTION_SECONDS", None)
+        else:
+            os.environ["ANYPROOF_FUNCTION_SECONDS"] = kept
+
+
 def hybrid(text, lang, report, path, specs, chosen="auto"):
     """Installed verifiers, consulted for what traced execution left open, under one evidence rule:
 
@@ -593,6 +609,13 @@ def hybrid(text, lang, report, path, specs, chosen="auto"):
             e["universal"] = {k: v for k, v in res.items() if k != "function"}
             e["found_by"] = e["backend"]["tool"]
             traced[e["name"]] = ("counterexample_confirmed", res.get("reason", ""))
+    if not os.environ.get("ANYPROOF_QUICK"):
+        for e in report["functions"]:       # a proof inside limits must not end a search that was going well: a failure may lie behind them
+            if e["status"] in ("bounded_proof", "bounded_no_violation") and traced.get(e["name"], ("",))[0] == "bounded_no_violation" and "more paths remain" in (traced[e["name"]][1] or ""):
+                more = _further(text, lang, e["name"], specs.get(e["name"]))
+                if more.get("status") in ("counterexample_confirmed", "paths_proved"):
+                    e["universal"] = {k: v for k, v in more.items() if k != "function"}
+                    e["status"], traced[e["name"]] = more["status"], (more["status"], more.get("reason", ""))
     for e in report["functions"]:
         # a function that only a tool lists has no verdict of traced execution
         was, why = traced.get(e["name"], ("unsupported", e.get("engine_reason") or e.get("reason")))

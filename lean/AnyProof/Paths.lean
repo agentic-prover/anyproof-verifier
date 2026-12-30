@@ -109,6 +109,81 @@ theorem sound {X V : Type} (run : X → Option V) (pre : X → Prop) (post : X �
   obtain ⟨v, hv, hpost⟩ := checked τ hτ x hx hfollow
   exact ⟨v, by rw [faithful τ hτ x hfollow]; exact hv, hpost⟩
 
+/-! ### Outcomes in general: declared errors, end states, runs that do not end
+
+`O` is whatever a run can end with: a value together with the final state of the arguments, or an
+error of some class. `Ends x o` says that the real function, started on `x`, ends with `o`; an input
+on which it does not end has no such `o`. `Meets x o` is the contract: for a value the ensures
+clauses, for an error that a `raises` clause allows it on this very input. -/
+
+structure PathO (X O : Type) where
+  decs : List (Dec X)
+  out : X → O
+
+def ClosedO {X O : Type} (pre : X → Prop) (P : List (PathO X O)) : Prop :=
+  ∀ τ, τ ∈ P → ∀ (p : List (Dec X)) (d : Dec X) (rest : List (Dec X)), τ.decs = p ++ d :: rest →
+    ∀ x, pre x → Holds x p → ¬ d x →
+      ∃ τ', τ' ∈ P ∧ ∃ (d' : Dec X) (s : List (Dec X)), τ'.decs = p ++ d' :: s ∧ d' x
+
+theorem coverageO {X O : Type} (pre : X → Prop) (P : List (PathO X O)) (nonempty : P ≠ [])
+    (closed : ClosedO pre P) : ∀ x, pre x → ∃ τ, τ ∈ P ∧ Holds x τ.decs := by
+  intro x hx
+  have h := coverage pre (P.map fun τ => (⟨τ.decs, fun y => some (τ.out y)⟩ : Path X O))
+    (by simpa using nonempty)
+    (by
+      intro τ hτ p d rest hd y hy hp hn
+      obtain ⟨σ, hσ, rfl⟩ := List.mem_map.mp hτ
+      obtain ⟨σ', hσ', d', s, hs, hd'⟩ := closed σ hσ p d rest hd y hy hp hn
+      exact ⟨_, List.mem_map.mpr ⟨σ', hσ', rfl⟩, d', s, hs, hd'⟩) x hx
+  obtain ⟨τ, hτ, hh⟩ := h
+  obtain ⟨σ, hσ, rfl⟩ := List.mem_map.mp hτ
+  exact ⟨σ, hσ, hh⟩
+
+/-- Total correctness. `faithful` is assumption A1: on an input that satisfies the decisions of a
+recorded path the real function ends, with the recorded outcome. -/
+theorem sound_outcomes {X O : Type} (Ends : X → O → Prop) (pre : X → Prop) (Meets : X → O → Prop)
+    (P : List (PathO X O)) (nonempty : P ≠ [])
+    (faithful : ∀ τ, τ ∈ P → ∀ x, Holds x τ.decs → Ends x (τ.out x))
+    (closed : ClosedO pre P)
+    (checked : ∀ τ, τ ∈ P → ∀ x, pre x → Holds x τ.decs → Meets x (τ.out x)) :
+    ∀ x, pre x → ∃ o, Ends x o ∧ Meets x o := by
+  intro x hx
+  obtain ⟨τ, hτ, hh⟩ := coverageO pre P nonempty closed x hx
+  exact ⟨_, faithful τ hτ x hh, checked τ hτ x hx hh⟩
+
+/-! ### Loops cut at their heads
+
+A state `S` says at which head the run is, with all variables and the original input. A segment runs
+from a head to the next head (`inl`) or to the end of the function (`inr`). -/
+
+inductive Reaches {S O : Type} (Seg : S → S ⊕ O → Prop) : S → O → Prop
+  | done {s o} : Seg s (.inr o) → Reaches Seg s o
+  | next {s t o} : Seg s (.inl t) → Reaches Seg t o → Reaches Seg s o
+
+/-- Partial correctness: if the paths recorded for the segments are closed under the invariant and
+each of them ends in a state with the invariant or in an outcome that meets the contract, every run
+that starts with the invariant and ends meets the contract. The invariant is checked, not trusted. -/
+theorem sound_cut {S O : Type} (Seg : S → S ⊕ O → Prop) (Inv : S → Prop) (Meets : S → O → Prop)
+    (kept : ∀ s t o, Seg s (.inl t) → Meets t o → Meets s o)
+    (P : List (PathO S (S ⊕ O))) (nonempty : P ≠ [])
+    (faithful : ∀ τ, τ ∈ P → ∀ s, Holds s τ.decs → ∀ r, Seg s r → r = τ.out s)
+    (closed : ClosedO Inv P)
+    (checked : ∀ τ, τ ∈ P → ∀ s, Inv s → Holds s τ.decs →
+      match τ.out s with | .inl t => Inv t | .inr o => Meets s o) :
+    ∀ s o, Reaches Seg s o → Inv s → Meets s o := by
+  have step : ∀ s r, Inv s → Seg s r → match r with | .inl t => Inv t | .inr o => Meets s o := by
+    intro s r hs hr
+    obtain ⟨τ, hτ, hh⟩ := coverageO Inv P nonempty closed s hs
+    have h := checked τ hτ s hs hh
+    rw [← faithful τ hτ s hh r hr] at h
+    exact h
+  intro s o h
+  induction h with
+  | done hd => intro hs; exact step _ _ hs hd
+  | next hn _ ih => intro hs; exact kept _ _ _ hn (ih (step _ _ hs hn))
+
 end AnyProof.Paths
 
 #print axioms AnyProof.Paths.sound
+#print axioms AnyProof.Paths.sound_outcomes
+#print axioms AnyProof.Paths.sound_cut

@@ -492,6 +492,8 @@ class VerCors(backends.Backend):
                     C_TYPES.match(text) or text == "void" and up == node):
                 if not (text == "void" and up.type == "parameter_declaration"):
                     raise No("the type %s" % text)
+            if n.type == "number_literal" and not re.fullmatch(r"(?:0[xX][0-9a-fA-F]+|\d+)[uUlL]*", text):
+                raise No("floating point (VerCors computes with exact numbers)")
             if n.type == "storage_class_specifier" and (up != node or text not in ("static", "inline")):
                 raise No("a %s variable" % text)
             if n.type == "type_qualifier" and text != "const":

@@ -213,6 +213,7 @@ class DartReader(unittest.TestCase):
             self.assertIn(why, " | ".join(p for p, _ in got[name]["params"]), name)
         self.assertIn("nullable type int?", lang.functions("int f(int? x) => 1;\n")[0]["params"][0][0])
 
+    @unittest.skipUnless(find_tool("dart"), "the Dart SDK is not installed")
     def test_shared_state_is_not_run(self):
         lang = langtest.LANGUAGES["dart"]
         for top in ("int counter = 0;\n", "var seen = <int>[];\n", "final List<int> cache = [];\n", "late int last;\n",

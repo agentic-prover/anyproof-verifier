@@ -384,9 +384,9 @@ class Ultimate(backends.Backend):
             if len(self.returned) > 200:
                 self.returned.clear()
             self.returned[key] = self.values(runs["reached"]["path"], f)[0]
-        return self.judge(runs, f, spec, req, ens, origin, seconds, words)
+        return self.judge(runs, f, spec, req, ens, origin, seconds, words, backends.FramaC.strings(text, func))
 
-    def judge(self, runs, f, spec, req, ens, origin, seconds, words):
+    def judge(self, runs, f, spec, req, ens, origin, seconds, words, strings=False):
         scope = "inputs that meet the requires clauses" if req else "unconstrained inputs"
         need = [runs[k] for k in ("proof", "memory") if k in runs]
         failures = []
@@ -425,6 +425,9 @@ class Ultimate(backends.Backend):
                         "Ultimate Automizer's result says nothing about what such a call changes" % ", ".join(called)}
             if r["headers"]:
                 return {"status": "inconclusive", "reason": "Ultimate Automizer did not find a header the file includes"}
+        if strings:
+            return {"status": "inconclusive", "reason": "Ultimate Automizer proved it, but it takes strings inside the first values of a struct or an "
+                                                        "array of arrays for something else, and the function uses a string"}
         shown = sum(1 for k, _, what in runs["proof"]["results"] if k == "PositiveResult" and "reach_error" in what)
         if shown != len(ens):
             return {"status": "inconclusive", "reason": "Ultimate Automizer listed %d of the %d ensures clauses as "

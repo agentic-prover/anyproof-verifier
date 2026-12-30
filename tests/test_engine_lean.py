@@ -126,9 +126,10 @@ class Coverage(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("sorry", r.stdout + r.stderr)
         self.assertNotIn("sorry", path.read_text())
-        axioms = r.stdout.split("depends on axioms:")[1]
-        self.assertEqual(set(x.strip() for x in axioms.strip(" []\n").split(",")),
-                         {"propext", "Classical.choice", "Quot.sound"})
+        axioms = re.findall(r"'AnyProof\.Paths\.(\w+)' depends on axioms: \[([^\]]*)\]", r.stdout)
+        self.assertEqual([n for n, _ in axioms], ["sound", "sound_outcomes", "sound_cut"])
+        for name, used in axioms:
+            self.assertEqual({x.strip() for x in used.split(",")}, {"propext", "Classical.choice", "Quot.sound"}, name)
 
 
 @unittest.skipUnless(LEAN, "Lean is not installed")

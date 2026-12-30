@@ -29,6 +29,7 @@ the text that comes with a tool decides.
 | eris | MIT |
 | esbmc | Apache-2.0 for its own code, with parts under CBMC's and other licences; some solvers it can link restrict use. Read its COPYING |
 | esbmc-python | Apache-2.0 for its own code, with parts under CBMC's and other licences; some solvers it can link restrict use. Read its COPYING |
+| esbmc-k-induction | as ESBMC (the same program) |
 | esbmc-kotlin | as ESBMC |
 | falsify | BSD-3-Clause |
 | fast-check | MIT |

@@ -128,6 +128,7 @@ class ScalaReader(unittest.TestCase):
             "def clamp(x: Int, lo: Int, hi: Int): Int =") + 1)
         self.assertNotIn("loop", top)
 
+    @unittest.skipUnless(find_tool("scalac"), "scalac is not installed")
     def test_shared_state_is_not_run(self):
         lang = langtest.LANGUAGES["scala"]
         text = "object Counter {\n  var n = 0\n  def next(k: Int): Int = { n += k; n }\n}\n"

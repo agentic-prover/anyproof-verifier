@@ -184,6 +184,9 @@ class Cbmc(Backend):
                 if f and all(getattr(t, "kind", None) in ("bv", "bool", "float") for _, t in f["params"]):
                     whole = nothing_left_out([x for x in cmd if x not in ("--trace", "--no-malloc-may-fail")] + ["--nondet-static"],
                                              d, options.get("timeout", 30), bool(made))
+                from . import cbmc_project
+                gb = procs.call([cbmc_project.tool("goto-cc") or "goto-cc", "-c", path, "-o", "unit.gb"], capture_output=True, text=True, timeout=60, cwd=d)
+                models = ["the library"] if gb.returncode else cbmc_project.library("unit.gb", d, cbmc_project.words_of(text, func))
             except subprocess.TimeoutExpired:
                 return {"status": "inconclusive", "reason": "CBMC timed out"}
             except OSError as e:
@@ -219,6 +222,8 @@ class Cbmc(Backend):
         if outside and not failures:
             return {"status": "inconclusive", "reason": "CBMC found nothing wrong, but the code of %s is not in the file, so that says "
                                                         "little" % ", ".join(outside[:5])}
+        if models and not failures:
+            return {"status": "inconclusive", "reason": cbmc_project.MODEL % ", ".join(models[:5])}
         if whole == "all" and not failures and (reached or not made):
             return {"status": "tool_proved", "bound": unwind, "trust": CBMC_TRUST, "claim": CLAIM % (
                         "the contract, translated to C, and " if made else ""),
@@ -256,7 +261,7 @@ class Cbmc(Backend):
                     continue
                 if data is not None:
                     try:
-                        out[name] = {"TRUE": 1, "FALSE": 0}[data] if data in ("TRUE", "FALSE") else int(data)
+                        out[name] = {"TRUE": 1, "FALSE": 0}[data] if data in ("TRUE", "FALSE") else int(re.sub(r"(?<=\d)[uUlL]+$", "", data))
                     except ValueError:
                         return None
                     break
@@ -400,13 +405,28 @@ class FramaC(Backend):
             todo += n.children
         return False
 
+    # int b : 3 = 178 holds 2, and WP (33.0) proves that it does not
+    BITS = re.compile(r"(?:\b\w+\s+\w+|\b(?:int|unsigned|signed|char|short|long|_Bool|bool))\s*:\s*\w+\s*[;,]")
+
+    @staticmethod
+    def strings(text, func):
+        """Does the function reach a string literal? WP (33.0) takes each of its characters for 0, used directly, through a
+        pointer or as the first value of an array, so that `"abc"[1] == 0` is proved."""
+        from . import cbmc_project
+        from .toolplugins.cpachecker import plain
+        code = plain(text)
+        return any('"' in line and not re.match(r"\s*#\s*include\b", line) for line in re.findall(r"^[ \t]*#(?:[^\n]*\\\n)*[^\n]*", code, re.M)) or any(
+            '"' in x for x in cbmc_project.used(code, func) or [code])
+
     def assist_file(self, text, lang, report, version, options):
         from . import api
+        from .toolplugins.cpachecker import plain
         try:
             funcs = {f["name"]: f for f in api.parse_source(text, lang)}
         except (SyntaxError, ValueError, RecursionError):
             return
         specs = report.get("specs") or {}
+        original = text
         todo, inserted = [], {}
         for entry in report["functions"]:
             f = funcs.get(entry["name"])
@@ -446,6 +466,10 @@ class FramaC(Backend):
             res = results.get(entry["name"])
             if res is None:
                 continue
+            if res["status"] == "tool_proved" and self.strings(original, entry["name"]):
+                res = {"status": "inconclusive", "reason": "Frama-C/WP proved all goals, but it takes the characters of a string literal for 0, and the function uses one"}
+            if res["status"] == "tool_proved" and self.BITS.search(plain(original)):
+                res = {"status": "inconclusive", "reason": "Frama-C/WP proved all goals, but it reads the first value of a signed bit-field differently, and the file declares bit-fields"}
             called = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", f.get("source", ""))) - C_WORDS - {entry["name"]}
             outside = sorted(c for c in called if c not in names and not c.startswith("__"))
             res["acsl_contract"] = has
@@ -1056,7 +1080,7 @@ QUICK = ("cbmc", "jbmc", "kani", "esbmc")
 # Verifiers that prove, asked by default but after all others and only about what those leave open (or cover only inside
 # limits), with the seconds each may take for one function. Each was given hundreds of false contracts first and proved none
 # (docs/engineering/attacks/provers.py and other_languages.py); the other installed provers added nothing to these and run when they are named.
-LAST = {"flux": 30, "verus": 30, "creusot": 40, "openjml": 10, "cpachecker": 20, "ultimate": 30,
+LAST = {"flux": 30, "verus": 30, "creusot": 40, "openjml": 10, "esbmc-k-induction": 20, "cpachecker": 20, "ultimate": 30,
         "gobra": 40, "stainless": 60, "liquidhaskell": 20, "gnatprove": 30}
 
 

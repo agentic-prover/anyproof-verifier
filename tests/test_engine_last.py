@@ -69,6 +69,28 @@ class Last(unittest.TestCase):
             self.assertEqual(known[name].method, backends.DEDUCTIVE, name)
 
 
+class Further(unittest.TestCase):
+    """A proof inside limits does not end a search of traced execution that had paths left."""
+
+    def ask(self, reason, found, quick=""):
+        asked = []
+        fake = Fake("cbmc", {"f": LIMITS, "g": LIMITS}, asked, backends.BOUNDED)
+        fake.on_request = False
+        report = {"functions": [{"name": "f", "line": 2, "status": "bounded_no_violation", "reason": reason}]}
+        with mock.patch.object(backends, "REGISTRY", [fake]), mock.patch.object(backends, "_plugins", lambda: None), mock.patch.object(backends, "_cache", {}), \
+                mock.patch.object(project, "_further", return_value=found) as further, mock.patch.dict("os.environ", ANYPROOF_QUICK=quick):
+            project.hybrid(TEXT, "c", report, "a.c", {"f": {"requires": [], "ensures": ["result >= 0"]}})
+        return report["functions"][0]["status"], further.called
+
+    def test_it(self):
+        left = "60 paths were explored and none failed; more paths remain, so this is not a proof"
+        self.assertEqual(self.ask(left, {"status": "counterexample_confirmed", "failures": []}), ("counterexample_confirmed", True))
+        self.assertEqual(self.ask(left, {"status": "paths_proved"}), ("paths_proved", True))
+        self.assertEqual(self.ask(left, {}), ("bounded_proof", True))
+        self.assertEqual(self.ask("the solver did not decide", {"status": "paths_proved"}), ("bounded_proof", False))
+        self.assertEqual(self.ask(left, {"status": "paths_proved"}, quick="1")[1], False)
+
+
 class OwnCopies(unittest.TestCase):
     def test_changed_parameters(self):
         for text, want in (("pub fn f(n: i32, mut x: i32) -> i32 { x }", "pub fn f(n: i32,     x: i32) -> i32 { let mut x: i32 = x; x }"),

@@ -47,16 +47,50 @@ def imports_outside(text):
     return "\n".join(lines).rstrip("\n") + "\n" + "\n".join(dict.fromkeys(moved)) + "\n" if moved else text
 
 
+def allowed(text, name, spec, gate):
+    """(source, spec) in which the requires clauses that call functions of the file are one function that can be run, or None.
+    `gate` cuts the file to one function and what it uses."""
+    from . import simple
+    try:
+        tree = ast.parse(text)
+        defs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+        mine = [c for c in spec.get("requires", []) if simple.called(c, defs)]
+        f = defs.get(name)
+        if not mine or f is None or f.args.vararg or f.args.kwarg or f.args.kwonlyargs or f.decorator_list:
+            return None
+        both, asks = name + "__run", name + "__allowed"
+        if both in text or asks in text or {"result", "old"} & {n.id for c in mine for n in ast.walk(simple.tree_of(c)) if isinstance(n, ast.Name)}:
+            return None
+        head, given = ast.unparse(f.args), ", ".join(a.arg for a in f.args.posonlyargs + f.args.args)
+        more = "\n\n\ndef %s(%s) -> bool:\n    return %s\n\n\ndef %s(%s):\n    return %s(%s) and %s(%s)\n" % (
+            asks, head, " and ".join("bool(%s)" % ast.unparse(simple.tree_of(c)) for c in mine), both, head, asks, given, name, given)
+        return gate(text.rstrip("\n") + more, both), dict(spec, requires=[c for c in spec["requires"] if c not in mine] + ["%s(%s)" % (asks, given)], asks=[asks])
+    except Exception:       # the clauses stay unread
+        return None
+
+
 def python(text, name, spec, source=None, wanted=200, seconds=6.0, given=None, guessed=False):
-    """{"ran": n, "failure": ..., "unread": [...]} or {"skipped": reason}."""
-    import ast
+    """{"ran": n, "failure": ..., "unread": [...]} or {"skipped": reason}. A run that fails shows nothing when a requires clause
+    could not be evaluated: the clause may exclude that input."""
+    got = _python(text, name, spec, source, wanted, seconds, given, guessed)
+    lost = [u.split(": ", 1)[1] for u in got.get("unread") or [] if u.startswith("requires: ")]
+    if got.get("failure") and lost:
+        return {"skipped": "a run failed, but it could not be told whether the contract allows that input, because a requires clause cannot be evaluated: %s" % "; ".join(lost)}
+    return got
+
+
+def _python(text, name, spec, source, wanted, seconds, given, guessed):
     from . import names, universal
     try:
         # the same gate as for tracing: nothing that reads files, the network, the clock or
         # random numbers is run on generated inputs
         text = imports_outside(text)
-        reduced = universal.gate_python(text, name, universal.local_imports(ast.parse(text), source) if source else None, set(),
+        def gate(code, what):
+            return universal.gate_python(code, what, universal.local_imports(ast.parse(code), source) if source else None, set(),
                                          running=True, wires=True)
+
+        reduced = gate(text, name)
+        reduced, spec = allowed(text, name, spec or {}, gate) or (reduced, spec)
         if any(isinstance(n, ast.Name) and n.id in universal.INJECTED["pathlib"] for n in ast.walk(ast.parse(reduced))):
             return {"skipped": "a function that uses paths is not run on generated inputs, because it could touch files"}
         orders = 4 if given is None and names.set_order(reduced) else 1      # each run of Python orders a set anew

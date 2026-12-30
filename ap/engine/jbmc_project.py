@@ -214,6 +214,12 @@ OWN = [(re.compile(c), re.compile("(?:%s)\\Z" % m), re.compile(d), what) for c, 
     (r"java/lang/(String|StringBuilder|StringBuffer|AbstractStringBuilder)\Z", "valueOf|append|insert", r"\(I?[DF]\)", "the text of a floating-point number"),
     (r"org/cprover/CProverString\Z", "toString|append|insert|format", r"\([^)]*[DF]\)|\(Ljava/lang/String;\[", "the text of a floating-point number"))]
 
+# The length it gives the text of an int is wrong for 0 and for the smallest int. This matters where code of the project uses a text by
+# anything but the operations of TEXT_USE, which only build a text, or returns one; not in the messages of exceptions.
+TEXT = (re.compile(r"java/lang/(Integer|Long|Short|Byte|String|StringBuilder|StringBuffer|AbstractStringBuilder)\Z"), re.compile(r"(?:toString|valueOf|append|insert)\Z"), re.compile(r"\(I?[IJSB]\)(?!Ljava/lang/(Integer|Long|Short|Byte);)"))
+TEXT_USE = re.compile(r"java/lang/(String|StringBuilder|StringBuffer|AbstractStringBuilder|CharSequence)\Z"), re.compile(r"(<init>|append|toString|valueOf|concat)\Z")
+MESSAGE = re.compile(r"(?i)outOfBounds|check(Index|From|Bounds|Offset|Range)|rangeCheck|forInput|exception|error|preconditions")
+
 
 class Run:
     def __init__(self, said, harness, path, library):
@@ -294,6 +300,7 @@ class Run:
                 if what not in starts.values():
                     missing.add(what)
         boxes, same = any(re.match(r"java\.lang\.(Integer|Long|Short|Byte|Character)\.valueOf:\([JISBC]\)", k) and self.under_method(k) for k in found), False
+        texts, used = False, "Ljava/lang/" in self.harness.m.desc.rpartition(")")[2]
         for key, m in found.items():
             if m is None or m.code is None:
                 continue
@@ -301,6 +308,11 @@ class Run:
             if self.called[key] != {None}:
                 doubts.update(what for _, op, ref in ops if isinstance(ref, tuple) and classfile.VIRTUAL <= op <= classfile.INTERFACES
                               for c, name, desc, what in OWN if c.match(ref[0]) and name.match(ref[1]) and desc.match(ref[2]))
+                if (project or not MESSAGE.search(key.partition(":")[0])) and not re.match(r"java\.lang\.(AbstractStringBuilder|StringBuilder|StringBuffer)\.", key) and any(
+                        isinstance(ref, tuple) and len(ref) > 2 and all(x.match(y) for x, y in zip(TEXT, ref)) for _, _, ref in ops):
+                    texts = True
+                if project and any(isinstance(ref, tuple) and len(ref) > 2 and TEXT_USE[0].match(ref[0]) and not TEXT_USE[1].match(ref[1]) for _, _, ref in ops):
+                    used = True
             # a model that assumes something drops the other inputs without a word (getBytes: ASCII only; split, join, format, ...)
             name = key.partition(":")[0]
             if not project and name not in ASSUMES and self.called[key] != {None} and any(
@@ -320,6 +332,8 @@ class Run:
                     doubts.add("a right shift whose distance may be negative or at least the width")
                 elif op in (165, 166) and project:
                     same = True
+        if texts and used:
+            doubts.add("the length of the text of a whole number")
         if boxes and same:
             doubts.add("== between boxed numbers")
         if any(re.match(r"java\.lang\.Thread\.(start|join|sleep|<init>)|java\.lang\.Object\.(wait|notify)", key) for key in found):
