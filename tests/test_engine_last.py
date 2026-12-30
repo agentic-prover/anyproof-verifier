@@ -119,7 +119,7 @@ class OwnCopies(unittest.TestCase):
         text = "package p\n\n// ensures: result >= 0\nfunc f(x uint8) int32 {\n\treturn int32(x)\n}\n"
         doubt = {"status": "potential_counterexample", "reason": "", "failures": [{"inputs": {"x": 3}, "reason": "proposed by gobra; run on the real function: not replayable"}]}
         for ran, status in ((True, "tested_no_violation"), (False, "potential_counterexample")):
-            def confirm(text, lang, name, spec, inputs, seen=None):
+            def confirm(text, lang, name, spec, inputs, seen=None, big=None):
                 if ran:
                     seen.append(inputs)
             fake = Fake("gobra", {"f": doubt}, [])

@@ -21,6 +21,28 @@ A contract is a comment directly above the function, in every language:
 
 (In C, Java and Rust `all(... for i in range(a, b))` and `any(...)` too, or `forall(i, lo, hi, condition)`, which is the form for the other languages. In C a pointer parameter is an array: state how long it is, `// requires: n >= 0 && len(a) >= n`; `p != NULL` may stand in `requires` for a pointer parameter, and pointer parameters are taken to be not null in any case; in Rust and Java `a.len()` and `a.length` may be written as such. Java arrays are read only for now, and a proof assumes they are not null. A C function may write its array parameters: in `ensures` the array's name means what it holds at the end and `old(a[k])` what it held on entry, e.g. `// ensures: forall(k, 0, n, a[k] == old(a[k]) + 1)`; say what stays unchanged too, if callers rely on it. A loop that writes an array needs an invariant that describes the part written so far, and the part not yet touched where the result depends on it (`forall(k, i, n, a[k] == old(a[k]))`): at the loop head nothing else is known about the array. With two or more array parameters of one type, one of which is written, add `// requires: separate(a, out)` if callers never pass overlapping arrays; without it the result is "not decided", because a call with the same array twice was not explored.) A C function that reports yes or no as an `int` may be stated as `result == (condition)`. A C file may name integer and character constants with `#define NAME 32`; other macros are not followed. In clauses of C, Java and Rust `/` and `%` are the language's own and round toward zero (`-7 / 2` is -3, `-7 % 4` is -3), and `//` rounds down. In all other languages `//` and `%` round down, as in Python, and `tdiv(a, b)` and `rem(a, b)` round toward zero (`c ? a : b` cannot be read; write `==>` only at the top level of a clause, `implies(a, b)` inside one). `ord(c)` of one character may be used to relate characters and numbers, e.g. `# ensures: ord(result) == 48 + d`. Write each fact as its own clause line. `result in (-1, 0, 1)` says that the result is one of the listed values. `sum(xs)` of a list of integers and `sum(xs[k] for k in range(n))`, the sum of its first n elements, may be used (the loop that adds them up needs the invariant `t == sum(xs[k] for k in range(i))`). A clause in prose, or one that calls `sorted`, `set`, a method or another function, cannot be read yet: the function is then checked against its other clauses and reported as PARTLY proved, with the unread clause named. Prefer a readable clause that says a little less over an unreadable one that says everything, and say in your report what was left unstated. Take them from the request, the callers and the documentation. Never copy the implementation into its own contract, and never weaken a clause to make a result pass. Without a contract AnyProof still checks that the function cannot crash, overflow or read out of bounds for any input its types allow.
 
+### A simple version as the contract (Python)
+
+Bounds such as `len(result) <= len(xs)` accept many wrong results. Where a few clauses cannot say all of the result, write a second, simple version of the function above it and name it in the contract:
+
+    def inversions_simple(xs: list[int]) -> int:
+        """Pairs that stand in the wrong order, counted one by one."""
+        return sum(1 for i in range(len(xs)) for j in range(i + 1, len(xs)) if xs[i] > xs[j])
+
+    # ensures: result == inversions_simple(xs)
+    def inversions(xs: list[int]) -> int:
+        ...                     # merge sort
+
+AnyProof runs both on the same inputs and compares them: proved for every input, bounded, or tested, like any other clause.
+
+- Write it from the request, not from the code, and in the plainest way: slow is fine (try every pair, start again for every element). Use another method than the function does. The same code written twice repeats the same mistake.
+- It must not call the function, and the function must not call it or share a helper with it. It stands in the same file, with types, and reads only its arguments.
+- State what may be raised on the function with `# raises ValueError: ...`. An error inside the simple version, where the function returns, counts as a difference; if such inputs are not meant, exclude them with `requires`.
+- Two ways of adding floats differ in the last digits: compare with a tolerance, `# ensures: abs(result - simple(xs)) <= 1e-9`.
+- Keep the short clauses that callers rely on next to it. A function that one clause already describes completely (`result == max(a, b)`) needs no simple version.
+- When the two differ, read the request again for that input before you change either. Do not make them agree by copying one into the other.
+- Tell the user that the contract is this second version, and that the result is only as right as it is.
+
 ## Reading a result
 
 - the contract says little: a function that always returns 0 (or false, an empty list, ...) meets it too: the verdict beside it is right and means little. Ask when that answer is correct, and add the clause that says so (`result != 0 or n == 0`), if the request promises it. If the request promises no more, leave it.

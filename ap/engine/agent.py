@@ -43,7 +43,8 @@ GUIDE = (
     "with the loop variable in place of the result; it is checked, never trusted. To make a function provable: declare parameter and result types, keep the "
     "logic free of files, network, time and randomness. A test or a bounded proof of a contract is a good result: do not rewrite clear, working code (a comprehension as an index loop, a library call by hand) "
     "only to get a proof, unless the user asked for one. Never tell the user more than the result says, and never "
-    "weaken a contract to make a result pass. Tool: check(path) verifies a file or folder on demand and returns "
+    "weaken a contract to make a result pass. In Python, where a few clauses cannot say all of the result, write a second, plain and slow version of the function "
+    "from the request and name it: '# ensures: result == simple(xs)'; both are run on the same inputs and compared. Neither may call the other. Tool: check(path) verifies a file or folder on demand and returns "
     "counterexamples and reasons. The other tools of this server belong to the earlier contract-store workflow; "
     "use them only on request."
 )
@@ -123,9 +124,13 @@ def fingerprints(text, lang):
     except (SyntaxError, ValueError, RecursionError):
         return None
     specs = project.source_specs(text, lang)
-    out = {}
+    out, used = {}, {}
+    if lang == "python":
+        from . import simple
+        two = simple.plan(text, specs, None)
+        used = two.sources if two else {}       # a new simple version is a new contract
     for f in funcs:
-        h = hashlib.sha256((f.get("source") or "").encode() + json.dumps(specs.get(f["name"]), sort_keys=True).encode())
+        h = hashlib.sha256((f.get("source") or "").encode() + json.dumps([specs.get(f["name"])] + ([used[f["name"]]] if f["name"] in used else []), sort_keys=True).encode())
         out[f["name"]] = h.hexdigest()[:16] if f["name"] not in out else "duplicate"
     return out
 
@@ -207,7 +212,7 @@ def brief(report, only=None):
                          ", ".join(silent), "#" if report["path"].endswith((".py", ".rb", ".jl", ".R", ".ex", ".pl", ".sh")) else "//"))
     little = [(f["name"], f["universal"]["weak_contract"].split(": ", 1)[1]) for f in report["functions"][:12] if (f.get("universal") or {}).get("weak_contract")]
     if little:
-        lines.append("  the contract says little: %s. If the request promises more, add the clause that rules this answer out (when is it right?); otherwise leave it."
+        lines.append("  the contract says little: %s. If the request promises more, add the clause that rules this answer out (when is it right?), or in Python compare with a simple second version, '# ensures: result == simple(...)'; otherwise leave it."
                      % "; ".join("%s (%s)" % x for x in little[:4]))
     urgent = dict(report, functions=[f for f in report["functions"] if f["status"] in
                                      ("counterexample_confirmed", "vacuous", "invalid_specification")])

@@ -1734,7 +1734,8 @@ def outside_names(node):
 
     def go(table, top):
         for s in table.get_symbols():
-            if s.is_referenced() and (top or s.is_global()):
+            # symtable takes any table named "top" for the module: in a function of that name every local is "global" too
+            if s.is_referenced() and (top or s.is_global() and (not s.is_local() or s.is_declared_global())):
                 out.add(s.get_name())
         for t in table.get_children():
             go(t, False)
@@ -4903,6 +4904,9 @@ def check_once(text, lang, name, spec=None, max_paths=200, timeout_ms=4000, extr
                 seed["replay"] = "outside the requires clauses"
                 continue
             out = tracer.run(vals, plain=True)["outcome"]
+            if python and out.get("fail") == "MemoryError":
+                seed["replay"] = "the run asked for more memory than there is"      # says little about the function; never a proof either
+                continue
             if "fail" in out:
                 seed["replay"] = "reproduced"
                 failures.append({"inputs": named(vals), "outcome": out.get("detail") or out["fail"],

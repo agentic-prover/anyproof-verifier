@@ -8,10 +8,11 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ap.engine import backends, project  # noqa: E402
+from ap.engine import backends, project, testing  # noqa: E402
 from ap.engine.toolplugins import hypothesis as plug  # noqa: E402
 
 SOURCE = '''
@@ -110,7 +111,15 @@ class HypothesisTool(unittest.TestCase):
         self.assertIn("hypothesis", [x.name for x, _ in backends.active("python", "auto")])
 
     def test_correct_function_is_tested_not_proved(self):
-        f = self.f["total_of_many"]         # AnyProof's own tester builds no dict this large
+        both = self.f["total_of_many"]
+        self.assertEqual(both["status"], "tested_no_violation", both)
+        self.assertIn("Also tested by hypothesis", both["reason"])
+        # the same where AnyProof's own tester has nothing to say
+        # (one function in the file: it is then checked in this process, where the switch works)
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(testing.RUNNERS, python=lambda *a, **k: {"skipped": "switched off for this test"}):
+            with open(os.path.join(d, "unit.py"), "w", encoding="utf-8") as fh:
+                fh.write(SOURCE[SOURCE.index("# requires: len(d) >= 5"):SOURCE.index("# requires: n >= 0")])
+            f = project.check_file(d, "unit.py", fresh=True, backend="hypothesis")["functions"][0]
         self.assertEqual(f["status"], "tested_no_violation", f)
         self.assertEqual(f["backend"]["tool"], "hypothesis")
         self.assertEqual(f["backend"]["method"], "testing")

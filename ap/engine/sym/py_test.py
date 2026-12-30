@@ -18,6 +18,7 @@ import inspect
 import json
 import os
 import random
+import re
 import signal
 import sys
 import time
@@ -64,6 +65,7 @@ def _tdiv(a, b):
 NAMES = {"implies": lambda a, b: (not a) or b, "tdiv": _tdiv, "rem": lambda a, b: a - b * _tdiv(a, b),
          "separate": lambda *xs: len({id(x) for x in xs}) == len(xs)}
 ALPHABET = "ab0 9A-z.,:x1"
+EXTRA = 1200        # inputs of the second round, if its time allows
 
 
 class NoGenerator(Exception):
@@ -209,6 +211,16 @@ def nudge(v, t, rng, pool):
         else:
             del out[i:i + 1]
         return out
+    if type(v) is dict and v and len(args) == 2:
+        out, k = dict(v), rng.choice(list(v))
+        r = rng.random()
+        if r < 0.5:
+            out[k] = nudge(v[k], args[1], rng, pool)
+        elif r < 0.75:
+            out[nudge(k, args[0], rng, pool) if rng.random() < 0.5 else make(args[0], rng, pool, 1)] = make(args[1], rng, pool, 1) if rng.random() < 0.5 else v[k]
+        else:
+            del out[k]
+        return out
     if type(v) is tuple and len(v) == len(args) and Ellipsis not in args:
         i = rng.randrange(len(v)) if v else 0
         return tuple(nudge(x, a, rng, pool) if k == i else x for k, (x, a) in enumerate(zip(v, args)))
@@ -244,6 +256,79 @@ class Search:
         if got >= self.score:
             self.best, self.score = copy.deepcopy(new), got
         return new
+
+
+class Kept:
+    """The second round. Random texts and lists are mostly refused, or end in the same few lines. Here an input that the function
+    accepted, or that reached a line for the first time, is changed a little, again and again; the examples of the docstring are
+    tried first. How an input is judged does not change."""
+
+    def __init__(self, types_, rng, pool, path, examples):
+        self.types, self.rng, self.pool, self.path, self.waiting = types_, rng, pool, path, list(examples)
+        self.kept, self.new, self.tool = [], False, None
+
+    def watch(self):
+        """Notes lines that run for the first time, where Python can tell (3.12 and later)."""
+        m = getattr(sys, "monitoring", None)
+        if m is None or m.get_tool(4):
+            return
+
+        def line(code, number):
+            if code.co_filename == self.path:
+                self.new = True
+            return m.DISABLE
+        m.use_tool_id(4, "anyproof")
+        m.register_callback(4, m.events.LINE, line)
+        m.set_events(4, m.events.LINE)
+        self.tool = m
+
+    def judge(self, args, returned):
+        if args is not None and (self.new or returned and (len(self.kept) < 40 or self.rng.random() < 0.05)):
+            self.kept.append(args)
+            if len(self.kept) > 120:
+                del self.kept[self.rng.randrange(80)]
+        self.new = False
+
+    def next(self):
+        if self.waiting:
+            return self.waiting.pop(0)
+        if not self.kept or self.rng.random() < 0.05:
+            return [make(t, self.rng, self.pool) for t in self.types]
+        args = copy.deepcopy(self.rng.choice(self.kept[-30:] if self.rng.random() < 0.4 else self.kept))
+        words = [x for x in parts(args) if type(x) in (int, str)]
+        for _ in range(self.rng.choice((1, 1, 2, 3))):
+            i = self.rng.randrange(len(args))
+            t = plain(self.types[i])
+            same = [w for w in words if type(w) is t]
+            args[i] = self.rng.choice(same) if same and self.rng.random() < 0.1 else nudge(args[i], t, self.rng, self.pool)
+        return args
+
+
+def parts(v):
+    if isinstance(v, (list, tuple, set, frozenset)):
+        for x in v:
+            yield from parts(x)
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            yield from parts(k)
+            yield from parts(x)
+    else:
+        yield v
+
+
+def told_in(doc, name, hints, params):
+    """(inputs of the `>>> name(...)` lines of a docstring, texts it quotes)"""
+    out = []
+    for line in re.findall(r"^\s*>>> (.*)$", doc, re.M):
+        try:
+            calls = [n for n in ast.walk(ast.parse(line)) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == name]
+            for c in calls:
+                given = dict(zip(params, c.args), **{k.arg: k.value for k in c.keywords})
+                if set(given) == set(params):
+                    out.append([exact(hints[p], json.loads(json.dumps(ast.literal_eval(given[p])))) for p in params])
+        except (SyntaxError, ValueError, TypeError, NoGenerator):
+            pass
+    return out, [a or b for a, b in re.findall(r"\"([^\"\n]{1,60})\"|'([^'\n]{1,60})'", doc)]
 
 
 class Unknown:
@@ -367,7 +452,7 @@ def exact(hint, value):
     origin, inner = typing.get_origin(hint), typing.get_args(hint)
     if hint is bool and type(value) is bool or hint is int and type(value) is int or hint is str and type(value) is str:
         return value
-    if hint is float and type(value) in (int, float):
+    if hint is float and (type(value) in (int, float) or value in ("nan", "inf", "-inf")):
         return float(value)
     if hint is type(None) and value is None:
         return None
@@ -375,7 +460,12 @@ def exact(hint, value):
         return [exact(inner[0], v) for v in value]
     if origin is dict and len(inner) == 2 and inner[0] is str and type(value) is dict:
         return {k: exact(inner[1], v) for k, v in value.items()}
-    if origin is typing.Union:
+    if origin is tuple and type(value) is list and inner:       # JSON has no tuples: an array where one is declared can only be one
+        if len(inner) == 2 and inner[1] is Ellipsis:
+            return tuple(exact(inner[0], v) for v in value)
+        if len(inner) == len(value):
+            return tuple(exact(h, v) for h, v in zip(inner, value))
+    if origin is typing.Union or origin is getattr(types, "UnionType", None):
         for h in inner:
             try:
                 return exact(h, value)
@@ -478,11 +568,35 @@ def main():
         return dict(out, unread=out["unread"] + ["ensures: %s" % c.text for c in ensures if c.text not in evaluated])
 
     search = Search([hints[p] for p in params], params, requires, rng, pool)
-    while (out["tried"] < len(given) if given is not None else
-           out["ran"] < wanted and (out["ran"] or out.get("outside", 0) < 2000) and time.time() < end and out["tried"] < wanted * 200):
+    kept, second, entry, returned = Kept([hints[p] for p in params], random.Random(20261230), pool, path, []), None, None, False
+    if given is None and params and (ensures or raises):
+        kept.watch()
+
+    def more():
+        """Whether another input is run: the first round, then the second."""
+        nonlocal second
+        if given is not None:
+            return out["tried"] < len(given)
+        if second is None:
+            kept.judge(entry, returned)
+            if out["ran"] < wanted and (out["ran"] or out.get("outside", 0) < 2000) and time.time() < end and out["tried"] < wanted * 200:
+                return True
+            if not out["ran"] or not params or not (ensures or raises) or wanted < 100:
+                return False
+            told_, texts = told_in(ast.get_docstring(node) or "" if node else "", name, hints, params)
+            kept.waiting = told_
+            TEXTS.extend(t for t in texts if t not in TEXTS)
+            second = (out["ran"] + EXTRA, out["tried"] + EXTRA * 20, time.time() + (1.0 if os.environ.get("ANYPROOF_QUICK") else 2.5))
+        else:
+            kept.judge(entry, returned)
+        return out["ran"] < second[0] and out["tried"] < second[1] and time.time() < second[2]
+
+    while more():
         out["tried"] += 1
+        entry, returned = None, False
         try:
             args = ([exact(hints[p], v) for p, v in zip(params, given[out["tried"] - 1])] if given is not None
+                    else kept.next() if second
                     # after 1000 tries of which hardly any was accepted, every other input comes from the search
                     else search.next() if requires and params and out["tried"] > 1000 and out["tried"] % 2
                     and (out["ran"] < 20 or search.best) else [make(hints[p], rng, pool) for p in params])
@@ -525,7 +639,7 @@ def main():
             kind = type(e).__name__
             # `raises ValueError` also speaks of the classes of the file that extend it
             kind = next((c.__name__ for c in type(e).__mro__ if c.__name__ in raises), kind) if type(e).__module__ == "anyproof_unit" else kind
-            if given is None and kind not in raises and too_large(e):
+            if kind not in raises and too_large(e):        # also on an input that a tool proposed
                 out["big"] += 1
                 continue
             if guessed and kind in ("TypeError", "AttributeError", "KeyError") and kind not in raises:
@@ -550,6 +664,7 @@ def main():
         if TOUCHED:                 # the function caught it and went on: what it did then is not what it does
             out["outside"] = out.get("outside", 0) + 1
             continue
+        returned = True
         scope = dict(zip(params, args))
         scope.update({"__entry_" + p: v for p, v in zip(params, entry)})
         scope["result"] = result

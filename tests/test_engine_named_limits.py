@@ -82,7 +82,7 @@ def f(user: str) -> str:
         self.assertIn("_", got["failure"]["inputs"]["user"])
         self.assertEqual(len(got["failure"]["inputs"]["user"]), 12)
         fixed = testing.python(text.replace("0-9-]", "0-9_-]"), "f", spec)
-        self.assertEqual((fixed["failure"], fixed["ran"]), (None, 200))
+        self.assertEqual((fixed["failure"], fixed["ran"] >= 200), (None, True))
 
 
 if __name__ == "__main__":

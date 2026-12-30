@@ -562,11 +562,11 @@ def hybrid(text, lang, report, path, specs, chosen="auto"):
             # no tracer runs this function: the test runner of the language runs the real function
             # on the proposed input, and only a failing run makes it a failure
             from . import testing
-            passed = []
+            passed, big = [], []
             for i in items:
                 if lang == "go":
                     from .langplugins import go
-                got = testing.confirm(go.package(text, path) if lang == "go" else text, lang, e["name"], specs.get(e["name"]), i["inputs"], passed)
+                got = testing.confirm(go.package(text, path) if lang == "go" else text, lang, e["name"], specs.get(e["name"]), i["inputs"], passed, big)
                 if got:
                     res = {"status": "counterexample_confirmed", "reason": "", "failures": [dict(
                         got, evidence="proposed by %s; the real function was run on this input" % e["backend"]["tool"])]}
@@ -574,6 +574,13 @@ def hybrid(text, lang, report, path, specs, chosen="auto"):
                     i["reason"] = i["reason"].replace("not replayable", "it failed")
                     break
             every = [i for i in (e.get("backend") or {}).get("failures", [])]
+            if every and res.get("status") != "counterexample_confirmed" and all(
+                    i.get("inputs") in big or i.get("replay") == "the run asked for more memory than there is" for i in every):
+                # says something about the size of a number and hardly anything about the function: what was known before stands
+                was, why = traced[e["name"]]
+                e["status"] = was
+                traced[e["name"]] = (was, "%s. On an input that %s named (%s) it asked for more memory than there is; that is not counted as a failure" % (
+                    (why or "").rstrip(". "), e["backend"]["tool"], ", ".join("%s=%s" % x for x in every[0]["inputs"].items())))
             if traced[e["name"]][0] == "tested_no_violation" and every and len(passed) == len(every) and backends.comes_last(
                     next(b for b, _ in tools if b.name == e["backend"]["tool"]), chosen):
                 # a prover without a proof always names an input. It was run and is fine, so the function is as tested as before.
@@ -598,7 +605,7 @@ def hybrid(text, lang, report, path, specs, chosen="auto"):
                 e["disagreement"] = ("%s reports %s; the %s by traced execution stands" % (
                     b.get("tool"), "a proof" if said == "tool_proved" else "a possible failure it did not reproduce",
                     "reproduced failure" if was == "counterexample_confirmed" else "proof"))
-        elif not report.get("backend_error") and b and now == was == "tested_no_violation" and b.get("method") == backends.TESTING:
+        elif not report.get("backend_error") and b and now == was == said == "tested_no_violation" and b.get("method") == backends.TESTING:
             # the chosen test tool also passed: say so, with its own count
             why = "%s. Also tested by %s: %s" % ((why or "").rstrip(". "), b.get("tool"), (b.get("reason") or "").split(". This is a test")[0])
         elif report.get("backend_error") or not b or now == was:
@@ -706,8 +713,20 @@ def check_file(root, name, timeout_ms=4000, fresh=False, extra=None, backend="au
             pass
     started = time.time()
     written = specs
+    from . import simple
+    two = simple.plan(text, specs, str(path)) if lang == "python" and single else None
+    if two:
+        written = {n: dict(s, simple=two.sources[n]) if n in two.sources else s for n, s in specs.items()}
     if lang in ("c", "cpp", "objc"):
         specs = {n: not_null(text, n, s) for n, s in specs.items()}
+    if two and two.made:        # a contract names a simple version of its function: both are compared, in a copy of the file
+        report = simple.check(lambda folder, file, more: check_file(folder, file, timeout_ms, True, more, one_tool or backend), name, two, text)
+        report["specs"] = written
+        report.pop("chosen_method", None)
+        report.pop("chosen_by", None)
+        if backend != "auto":
+            report["chosen_method"], report["chosen_by"] = one_tool or backend, chosen_by
+        return kept(root, file, unfit(report, two), text, lang, read, name, k, started)
     try:
         if backend == "tested":     # inherited by the processes that check the functions
             os.environ["ANYPROOF_TESTED_ONLY"] = chosen_by
@@ -749,6 +768,20 @@ def check_file(root, name, timeout_ms=4000, fresh=False, extra=None, backend="au
             backends.assist(text, lang, report, backend, {"path": str(path)})
         except Exception as e:  # a backend fault leaves the engine's verdicts untouched
             report["backend_error"] = "%s: %s" % (type(e).__name__, str(e)[:160])
+    return kept(root, file, unfit(report, two), text, lang, read, name, k, started)
+
+
+def unfit(report, two):
+    """Says why a clause that names a second version was not compared."""
+    for f in report.get("functions", []) if two else []:
+        if f["name"] in two.refused and " not compared: " not in (f.get("reason") or ""):
+            mine, why = two.refused[f["name"]]
+            f["reason"] = "%s. %s not compared: %s" % ((f.get("reason") or "").rstrip("."), " and ".join("'%s'" % c for c in mine), why)
+    return report
+
+
+def kept(root, file, report, text, lang, read, name, k, started):
+    """The report, completed and stored."""
     unread.mark(report, text, lang, read, LEAD)
     report.update(path=name, key=k, checked_at=int(started), seconds=round(time.time() - started, 2))
     if not report.get("internal_error"):

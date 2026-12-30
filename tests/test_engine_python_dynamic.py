@@ -358,7 +358,7 @@ class EverydayForms(unittest.TestCase):
         self.assertIn("KeyError", self.ask("f", "def f(r: Row) -> int:\n    return r['n']\n")["failure"]["outcome"])
         self.assertIn("IndexError", self.ask("f", "def f(xs: t.Sequence[int]) -> int:\n    return xs[0]\n")["failure"]["outcome"])
         got = self.ask("f", "def f(xs: cabc.Iterable[int], p: t.Optional[P]) -> int:\n    try:\n        return p.x\n    except AttributeError:\n        return 7\n", {"ensures": ["p is None or result == p.x"]})
-        self.assertEqual((got["ran"], got["failure"]), (200, None), got)
+        self.assertEqual((got["ran"] >= 200, got["failure"]), (True, None), got)
 
     def test_a_record_that_does_more_is_not_run(self):
         self.assertIn("not run on generated inputs", self.ask("f", "def f(b: Bad) -> int:\n    return b.x\n").get("skipped") or "")

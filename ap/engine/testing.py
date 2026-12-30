@@ -5,6 +5,7 @@ result says in words that it is a test: it is never a proof and is never counted
 failure found here is an input on which the real function broke its contract or failed, and is
 reported like any other reproduced failure.
 """
+import ast
 import json
 import os
 import subprocess
@@ -15,6 +16,37 @@ HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sym")
 OPEN = ("unsupported", "inconclusive")       # results that testing may add to
 
 
+def imports_outside(text):
+    """The file with each `import re` that stands inside a function moved to the end of the file, for a test run only: the runner
+    takes imports of the file alone. Every line keeps its number. A name that means anything else in the file is left where it is,
+    and so is an import that is not run first."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return text
+    bound = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)} | {
+        n.arg for n in ast.walk(tree) if isinstance(n, ast.arg)} | {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.ClassDef, ast.ExceptHandler))}
+    every = {}
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            for a in n.names:
+                every.setdefault(a.asname or a.name.split(".")[0], set()).add((getattr(n, "module", None), getattr(n, "level", 0), a.name, a.asname))
+    lines, moved = text.split("\n"), []
+    for f in tree.body:
+        if not isinstance(f, ast.FunctionDef):
+            continue
+        for n in f.body:
+            if not isinstance(n, (ast.Import, ast.ImportFrom)) or n.lineno != n.end_lineno or lines[n.lineno - 1].strip() != ast.unparse(n):
+                continue
+            names_ = {a.asname or a.name.split(".")[0] for a in n.names}
+            if names_ & bound or any(len(every[k]) > 1 for k in names_) or any(
+                    isinstance(x, ast.Name) and x.id in names_ and x.lineno < n.lineno for x in ast.walk(f)):
+                continue
+            moved.append(ast.unparse(n))
+            lines[n.lineno - 1] = lines[n.lineno - 1][:n.col_offset] + "pass"
+    return "\n".join(lines).rstrip("\n") + "\n" + "\n".join(dict.fromkeys(moved)) + "\n" if moved else text
+
+
 def python(text, name, spec, source=None, wanted=200, seconds=6.0, given=None, guessed=False):
     """{"ran": n, "failure": ..., "unread": [...]} or {"skipped": reason}."""
     import ast
@@ -22,6 +54,7 @@ def python(text, name, spec, source=None, wanted=200, seconds=6.0, given=None, g
     try:
         # the same gate as for tracing: nothing that reads files, the network, the clock or
         # random numbers is run on generated inputs
+        text = imports_outside(text)
         reduced = universal.gate_python(text, name, universal.local_imports(ast.parse(text), source) if source else None, set(),
                                          running=True, wires=True)
         if any(isinstance(n, ast.Name) and n.id in universal.INJECTED["pathlib"] for n in ast.walk(ast.parse(reduced))):
@@ -75,19 +108,21 @@ from . import procs, langtest      # noqa: E402
 RUNNERS.update({name: other(name) for name in list(langtest.LANGUAGES) + list(langtest.EXTRA)})
 
 
-def confirm(text, lang, name, spec, inputs, seen=None):
+def confirm(text, lang, name, spec, inputs, seen=None, big=None):
     """Run the real function on one proposed input. The failure, or None when the run did not fail
     (or the language has no runner that takes a given input). `seen`, a list, gets the inputs that ran, met the requires
-    clauses and did not fail."""
+    clauses and did not fail; `big`, a list, those on which it only asked for more memory than there is (Python)."""
     from . import langtest
     if lang == "python":
         try:
-            import ast
             node = next(n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef) and n.name == name)
             case = [inputs[a.arg] for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs]
         except Exception:
             return None
-        f = python(text, name, spec, given=[case]).get("failure")
+        got = python(text, name, spec, given=[case])
+        f = got.get("failure")
+        if big is not None and not f and got.get("big"):
+            big.append(inputs)
         return {"inputs": f["inputs"], "outcome": f["outcome"], "clause": f.get("clause")} if f else None
     if lang == "solidity":      # run in Foundry's EVM, where it is installed
         from .toolplugins import foundry

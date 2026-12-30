@@ -16,7 +16,12 @@ LOCK = Path(".anyproof") / "contracts.lock.json"
 
 def clauses(spec):
     spec = spec or {}
-    return {"requires": sorted(spec.get("requires", [])), "ensures": sorted(spec.get("ensures", [])),
+    simple = spec.get("simple") or {}
+
+    def full(c):        # a promise that names a simple version is about that version as it stands
+        used = [g for g in sorted(simple) if re.search(r"\b%s\s*\(" % re.escape(g), c)]
+        return c + "".join(" [%s as in %s]" % (g, simple[g]) for g in used)
+    return {"requires": sorted(spec.get("requires", [])), "ensures": sorted(map(full, spec.get("ensures", []))),
             "raises": sorted("%s: %s" % (k.split(":", 1)[-1], v) for k, v in (spec.get("raises") or {}).items())}
 
 
