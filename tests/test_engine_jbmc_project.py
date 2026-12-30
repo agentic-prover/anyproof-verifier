@@ -57,7 +57,13 @@ class Verdicts(Project):
                                   {"ensures": ["0 <= result && result <= 3"]})["status"], "tool_proved")
         r = self.ask("f", " static int f(int n) { int i = 0; while (i < n) i++; return i; }", {"requires": ["n >= 0"], "ensures": ["result == n"]})
         self.assertEqual(r["status"], "bounded_no_violation", r)
-        self.assertIn("6 rounds only", r["reason"])
+        self.assertIn("5 rounds only", r["reason"])
+
+    def test_an_array_seen_as_an_object_is_no_proof(self):
+        for e in ("(Object) new int[1 + c] instanceof Cloneable", "(Object) new int[1 + c] instanceof java.io.Serializable", "(Object) new int[1 + c][2] instanceof Object[]"):
+            r = self.ask("f", " static int f(int c) { return %s ? 1 : 0; }" % e, {"requires": ["c == 0"], "ensures": ["result == 0"]})
+            self.refused(r, "Object[]")
+        self.assertEqual(self.ask("f", " static int f(int c) { return (Object) new int[1 + c] instanceof int[] ? 1 : 0; }", {"requires": ["c == 0"], "ensures": ["result == 1"]})["status"], "tool_proved")
 
     def test_a_defect_beyond_the_bound_is_no_proof(self):
         r = self.ask("f", " static int f(int n) { int s = 0; for (int i = 0; i < n; i++) { s++; if (i == 50) return 1 / 0; } return s; }")

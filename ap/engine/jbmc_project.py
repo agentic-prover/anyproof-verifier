@@ -221,6 +221,10 @@ TEXT_USE = re.compile(r"java/lang/(String|StringBuilder|StringBuffer|AbstractStr
 MESSAGE = re.compile(r"(?i)outOfBounds|check(Index|From|Bounds|Offset|Range)|rangeCheck|forInput|exception|error|preconditions")
 
 
+# JBMC does not know that every array is Cloneable and Serializable and that an int[][] is an Object[]
+AS_OBJECT = re.compile(r"(?:\[+L)?java/(?:lang/Cloneable|io/Serializable);?\Z|\[+Ljava/lang/Object;\Z")
+
+
 class Run:
     def __init__(self, said, harness, path, library):
         self.ok = "VERIFICATION SUCCESSFUL" in said or "VERIFICATION FAILED" in said
@@ -332,6 +336,8 @@ class Run:
                     doubts.add("a right shift whose distance may be negative or at least the width")
                 elif op in (165, 166) and project:
                     same = True
+                elif op in (192, 193) and self.called[key] != {None} and AS_OBJECT.match(ref):
+                    doubts.add("whether an array is a Cloneable, a Serializable or an Object[]")
         if texts and used:
             doubts.add("the length of the text of a whole number")
         if boxes and same:

@@ -151,18 +151,21 @@ theorem sound_outcomes {X O : Type} (Ends : X → O → Prop) (pre : X → Prop)
   obtain ⟨τ, hτ, hh⟩ := coverageO pre P nonempty closed x hx
   exact ⟨_, faithful τ hτ x hh, checked τ hτ x hx hh⟩
 
-/-- Total correctness for EVERY outcome. `single` is assumption A2: what a run ends with depends on the
-input only. -/
-theorem sound_every {X O : Type} (Ends : X → O → Prop) (pre : X → Prop) (Meets : X → O → Prop)
+/-- Total correctness for EVERY run. `Diverges x` says that some run on `x` does not end. `alike` is assumption
+A2: on an allowed input all runs behave alike, so if one ends with `o`, none runs on and all end with `o`. Both
+assumptions are needed only for inputs that satisfy `pre`. -/
+theorem sound_every {X O : Type} (Ends : X → O → Prop) (Diverges : X → Prop) (pre : X → Prop) (Meets : X → O → Prop)
     (P : List (PathO X O)) (nonempty : P ≠ [])
-    (single : ∀ x o o', Ends x o → Ends x o' → o = o')
-    (faithful : ∀ τ, τ ∈ P → ∀ x, Holds x τ.decs → Ends x (τ.out x))
+    (alike : ∀ x, pre x → ∀ o, Ends x o → ¬ Diverges x ∧ ∀ o', Ends x o' → o' = o)
+    (faithful : ∀ τ, τ ∈ P → ∀ x, pre x → Holds x τ.decs → Ends x (τ.out x))
     (closed : ClosedO pre P)
     (checked : ∀ τ, τ ∈ P → ∀ x, pre x → Holds x τ.decs → Meets x (τ.out x)) :
-    ∀ x, pre x → (∃ o, Ends x o) ∧ ∀ o, Ends x o → Meets x o := by
+    ∀ x, pre x → ¬ Diverges x ∧ (∃ o, Ends x o) ∧ ∀ o, Ends x o → Meets x o := by
   intro x hx
-  obtain ⟨o, ho, hm⟩ := sound_outcomes Ends pre Meets P nonempty faithful closed checked x hx
-  exact ⟨⟨o, ho⟩, fun o' ho' => single x o o' ho ho' ▸ hm⟩
+  obtain ⟨τ, hτ, hh⟩ := coverageO pre P nonempty closed x hx
+  have he := faithful τ hτ x hx hh
+  obtain ⟨hd, hu⟩ := alike x hx _ he
+  exact ⟨hd, ⟨_, he⟩, fun o' ho' => hu o' ho' ▸ checked τ hτ x hx hh⟩
 
 /-! ### Loops cut at their heads
 
@@ -179,7 +182,7 @@ that starts with the invariant and ends meets the contract. The invariant is che
 theorem sound_cut {S O : Type} (Seg : S → S ⊕ O → Prop) (Inv : S → Prop) (Meets : S → O → Prop)
     (kept : ∀ s t o, Seg s (.inl t) → Meets t o → Meets s o)
     (P : List (PathO S (S ⊕ O))) (nonempty : P ≠ [])
-    (faithful : ∀ τ, τ ∈ P → ∀ s, Holds s τ.decs → ∀ r, Seg s r → r = τ.out s)
+    (faithful : ∀ τ, τ ∈ P → ∀ s, Inv s → Holds s τ.decs → ∀ r, Seg s r → r = τ.out s)
     (closed : ClosedO Inv P)
     (checked : ∀ τ, τ ∈ P → ∀ s, Inv s → Holds s τ.decs →
       match τ.out s with | .inl t => Inv t | .inr o => Meets s o) :
@@ -188,7 +191,7 @@ theorem sound_cut {S O : Type} (Seg : S → S ⊕ O → Prop) (Inv : S → Prop)
     intro s r hs hr
     obtain ⟨τ, hτ, hh⟩ := coverageO Inv P nonempty closed s hs
     have h := checked τ hτ s hs hh
-    rw [← faithful τ hτ s hh r hr] at h
+    rw [← faithful τ hτ s hs hh r hr] at h
     exact h
   intro s o h
   induction h with
@@ -202,12 +205,12 @@ theorem sound_cut_entry {X S O : Type} (Entry : X → S ⊕ O → Prop) (Seg : S
     (kept₀ : ∀ x s o, Entry x (.inl s) → Meets s o → MeetsX x o)
     (kept : ∀ s t o, Seg s (.inl t) → Meets t o → Meets s o)
     (P₀ : List (PathO X (S ⊕ O))) (nonempty₀ : P₀ ≠ [])
-    (faithful₀ : ∀ τ, τ ∈ P₀ → ∀ x, Holds x τ.decs → ∀ r, Entry x r → r = τ.out x)
+    (faithful₀ : ∀ τ, τ ∈ P₀ → ∀ x, pre x → Holds x τ.decs → ∀ r, Entry x r → r = τ.out x)
     (closed₀ : ClosedO pre P₀)
     (checked₀ : ∀ τ, τ ∈ P₀ → ∀ x, pre x → Holds x τ.decs →
       match τ.out x with | .inl t => Inv t | .inr o => MeetsX x o)
     (P : List (PathO S (S ⊕ O))) (nonempty : P ≠ [])
-    (faithful : ∀ τ, τ ∈ P → ∀ s, Holds s τ.decs → ∀ r, Seg s r → r = τ.out s)
+    (faithful : ∀ τ, τ ∈ P → ∀ s, Inv s → Holds s τ.decs → ∀ r, Seg s r → r = τ.out s)
     (closed : ClosedO Inv P)
     (checked : ∀ τ, τ ∈ P → ∀ s, Inv s → Holds s τ.decs →
       match τ.out s with | .inl t => Inv t | .inr o => Meets s o) :
@@ -216,10 +219,10 @@ theorem sound_cut_entry {X S O : Type} (Entry : X → S ⊕ O → Prop) (Seg : S
   obtain ⟨τ, hτ, hh⟩ := coverageO pre P₀ nonempty₀ closed₀ x hx
   have c := checked₀ τ hτ x hx hh
   cases h with
-  | inl hd => rw [← faithful₀ τ hτ x hh _ hd] at c; exact c
+  | inl hd => rw [← faithful₀ τ hτ x hx hh _ hd] at c; exact c
   | inr hs =>
     obtain ⟨s, hs, hr⟩ := hs
-    rw [← faithful₀ τ hτ x hh _ hs] at c
+    rw [← faithful₀ τ hτ x hx hh _ hs] at c
     exact kept₀ x s o hs (sound_cut Seg Inv Meets kept P nonempty faithful closed checked s o hr c)
 
 end AnyProof.Paths
