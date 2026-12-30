@@ -3,7 +3,7 @@ import shutil
 import tempfile
 import unittest
 
-from ap.engine import backends, project, translate
+from ap.engine import backends, cbmc_project, project, slice_c, translate
 from ap.engine.toolplugins import cpachecker, ultimate, vercors
 
 
@@ -29,6 +29,48 @@ class Refused(unittest.TestCase):
             with self.assertRaises(translate.Untranslatable, msg=e):
                 vercors.BACKEND.gather("int f(int c) { return (%s) ? 1 : 0; }" % e, "f")
         vercors.BACKEND.gather("int f(int c) { return (0x1F + 12u + 3L + c > 5) ? 1 : 0; }", "f")
+
+    def test_ultimate_and_what_it_misreads(self):
+        def why(text):
+            import re
+            return ultimate.misread(text, text, set(re.findall(r"\w+", text)))
+        P = "struct p { char a; double d; };\n"
+        for text in (P + "int f(int c) { return sizeof(struct p) == 16; }", "int f(int c) { int v[c]; return sizeof v == 4 * c; }", P + "int f(int c) { return __builtin_offsetof(struct p, d); }",
+                     "int f(int c) { int a[] = {[4] = 9, [1] = 5, 6}; return a[2]; }", P + "int f(int c) { struct p x = {.a = 1}; return x.a; }",
+                     "int f(int c) { int a[2] = {3, 1}; qsort(a, 2, 4, 0); return a[0]; }", P + "int f(int c) { struct p x; return (char *)&x.d - (char *)&x == 8; }"):
+            self.assertIsNotNone(why(text), text)
+        for text in ("int g(int x) { return x; }\nint f(int c) { if (g(c)) { return sizeof(unsigned long); } return 0; }", "int f(int c) { int a[2] = {1, 2}; a[1] = c; return a[1]; }",
+                     "struct p { int a; };\nint f(int c) { struct p x = {1}; x.a = c; return x.a; }", "int f(int c) { if (c > 3) abort(); return c; }"):
+            self.assertIsNone(why(text), text)
+
+    def test_cbmc_and_octal_characters(self):
+        for text, bad in ((r'"\1012"', True), (r'"\0012"', True), (r'"\\\1012"', True), (r"'\1012'", True), (r'"x\"\1012"', True), (r'"\101" "2"', False), (r'"\\1012"', False),
+                          (r"'\101'", False), (r'"\1018"', False), (r'/* "\1012" */ 1', False), (r'"a\012b"', False)):
+            self.assertEqual(cbmc_project.octal(text), bad, text)
+
+    def test_vercors_and_counting_with_a_bool(self):
+        for e in ("b++;", "--b;", "b += 2;", "b -= 1;", "_Bool x = (c > 1), y = 0; y++;"):
+            with self.assertRaises(translate.Untranslatable, msg=e):
+                vercors.BACKEND.gather("int f(int c) { _Bool b = c == 0; %s return b ? 1 : 0; }" % e, "f")
+        vercors.BACKEND.gather("int f(int c) { _Bool b = c == 0; b = c > 1; c++; return b ? 1 : 0; }", "f")
+
+    @unittest.skipUnless(shutil.which("cc") or shutil.which("clang"), "no C compiler")
+    def test_a_file_that_the_project_switches(self):
+        import json, os
+        with tempfile.TemporaryDirectory() as d:
+            d = os.path.realpath(d); path = d + "/a.c"
+            with open(path, "w") as fh: fh.write("#ifdef FAST\n#define V 1\n#else\n#define V 0\n#endif\nint f(int c) { return V + c; }\nint g(int c) { return c; }\n")
+            for args, f, g in (("-DFAST", True, False), ("-DOTHER", False, False), ("-O2", False, False), ("-m32", True, True), ("-ffast-math", True, True), ("-U FAST", False, False)):
+                with open(d + "/compile_commands.json", "w") as fh: json.dump([{"directory": d, "file": path, "command": "cc %s -c a.c" % args}], fh)
+                self.assertEqual((slice_c.switched(path, "f") is not None, slice_c.switched(path, "g") is not None), (f, g), args)
+            with open(d + "/compile_commands.json", "w") as fh: json.dump([{"directory": d, "file": path, "command": "cc -DFAST -c a.c"}], fh)
+            rep = {"functions": [{"name": "f", "status": "unsupported", "reason": ""}]}; was = project.backends.assist
+            def passes(text, lang, report, chosen, options):
+                report["functions"][0].update(status="tool_proved", reason="proved", backend={"tool": "some", "status": "tool_proved", "reason": "proved"})
+            project.backends.assist = passes
+            try: project.asked("", "c", rep, "auto", path)
+            finally: project.backends.assist = was
+            self.assertEqual(rep["functions"][0]["status"], "inconclusive")
 
     @unittest.skipUnless(ultimate.BACKEND.detect(), "Ultimate is not installed")
     def test_ultimate_and_strings_inside_first_values(self):

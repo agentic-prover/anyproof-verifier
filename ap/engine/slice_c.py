@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 
@@ -28,7 +29,7 @@ WATCHED = [
                             "__AFL_COMPILER", "__clang_analyzer__", "__KLEE__", "__CPROVER__", "__CPROVER", "__FRAMAC__", "__ESBMC__",
                             "__ESBMC", "CBMC", "KLEE", "__COVERITY__", "__CHECKER__")],
     ['-D__FILE__="elsewhere"', '-D__DATE__="a day"', '-D__TIME__="an hour"', '-D__TIMESTAMP__="then"', "-D__COUNTER__=7717"]]
-OTHER = re.compile(r"-m(?:32|16|x32|abi=\S+)|-funsigned-char|-fshort-enums|-fpack-struct\S*|-fshort-wchar|-target|--target\S*|-triple")
+OTHER = re.compile(r"-m(?:32|16|x32|abi=\S+)|-funsigned-char|-fshort-enums|-fpack-struct\S*|-fshort-wchar|-target|--target\S*|-triple|-Ofast|-ffast-math|-funsafe-math\S*|-ffinite-math\S*|-fassociative-math|-freciprocal-math|-fno-signed-zeros|-fsingle-precision-constant")
 NAMED = re.compile(r"(?:u?int(?:8|16|32|64|max|ptr)|s?size|ptrdiff|char(?:8|16|32)|w?char)_t")    # read as keywords by the parser
 PAIR = ("-I", "-isystem", "-iquote", "-idirafter", "-include", "-D", "-U")
 
@@ -68,7 +69,7 @@ def flags(path):
                 while k < len(words):
                     w = words[k]
                     if OTHER.match(w):
-                        refuse("the project compiles this file with %s, which changes what its types mean" % w)
+                        refuse("the project compiles this file with %s, which changes what its types or numbers mean" % w)
                     flag = next((p for p in PAIR if w.startswith(p)), None)
                     if flag:
                         value = w[len(flag):]
@@ -89,6 +90,25 @@ def flags(path):
             if os.path.isdir(x):
                 out += ["-I", x]
     return out, "no build description found: the folders above the file are searched for headers"
+
+
+def switched(path, func):
+    """Why a tool that reads the file without the project's switches reads another function than the project compiles, or None."""
+    from . import cbmc_project
+    from .universal import Refused
+    try:
+        given, where = flags(path)
+    except Refused as e:
+        return str(e)
+    if where != "compile_commands.json" or not given:
+        return None
+    cc = shutil.which("clang") or shutil.which("cc") or "gcc"
+    theirs, plain = (cbmc_project.compiled([cc, "-E", "-w"] + x + [path]) for x in (given, []))
+    if theirs is None or plain is None:
+        return "the file could not be compared with what the project compiles"
+    if theirs == plain or path.endswith(".c") and cbmc_project.used(theirs, func) and cbmc_project.used(theirs, func) == cbmc_project.used(plain, func):
+        return None
+    return "the project's own switches make other code of this file"
 
 
 def run(args):

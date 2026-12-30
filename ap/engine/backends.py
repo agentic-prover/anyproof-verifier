@@ -224,6 +224,8 @@ class Cbmc(Backend):
                                                         "little" % ", ".join(outside[:5])}
         if models and not failures:
             return {"status": "inconclusive", "reason": cbmc_project.MODEL % ", ".join(models[:5])}
+        if not failures and cbmc_project.octal(text):
+            return {"status": "inconclusive", "reason": cbmc_project.OCTAL}
         if whole == "all" and not failures and (reached or not made):
             return {"status": "tool_proved", "bound": unwind, "trust": CBMC_TRUST, "claim": CLAIM % (
                         "the contract, translated to C, and " if made else ""),

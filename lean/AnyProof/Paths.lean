@@ -151,6 +151,19 @@ theorem sound_outcomes {X O : Type} (Ends : X → O → Prop) (pre : X → Prop)
   obtain ⟨τ, hτ, hh⟩ := coverageO pre P nonempty closed x hx
   exact ⟨_, faithful τ hτ x hh, checked τ hτ x hx hh⟩
 
+/-- Total correctness for EVERY outcome. `single` is assumption A2: what a run ends with depends on the
+input only. -/
+theorem sound_every {X O : Type} (Ends : X → O → Prop) (pre : X → Prop) (Meets : X → O → Prop)
+    (P : List (PathO X O)) (nonempty : P ≠ [])
+    (single : ∀ x o o', Ends x o → Ends x o' → o = o')
+    (faithful : ∀ τ, τ ∈ P → ∀ x, Holds x τ.decs → Ends x (τ.out x))
+    (closed : ClosedO pre P)
+    (checked : ∀ τ, τ ∈ P → ∀ x, pre x → Holds x τ.decs → Meets x (τ.out x)) :
+    ∀ x, pre x → (∃ o, Ends x o) ∧ ∀ o, Ends x o → Meets x o := by
+  intro x hx
+  obtain ⟨o, ho, hm⟩ := sound_outcomes Ends pre Meets P nonempty faithful closed checked x hx
+  exact ⟨⟨o, ho⟩, fun o' ho' => single x o o' ho ho' ▸ hm⟩
+
 /-! ### Loops cut at their heads
 
 A state `S` says at which head the run is, with all variables and the original input. A segment runs
@@ -182,8 +195,37 @@ theorem sound_cut {S O : Type} (Seg : S → S ⊕ O → Prop) (Inv : S → Prop)
   | done hd => intro hs; exact step _ _ hs hd
   | next hn _ ih => intro hs; exact kept _ _ _ hn (ih (step _ _ hs hn))
 
+/-- The whole function: the segment from the entry to the first head (or to an end before any loop) is
+explored under the precondition, the others under the invariant. -/
+theorem sound_cut_entry {X S O : Type} (Entry : X → S ⊕ O → Prop) (Seg : S → S ⊕ O → Prop)
+    (pre : X → Prop) (Inv : S → Prop) (MeetsX : X → O → Prop) (Meets : S → O → Prop)
+    (kept₀ : ∀ x s o, Entry x (.inl s) → Meets s o → MeetsX x o)
+    (kept : ∀ s t o, Seg s (.inl t) → Meets t o → Meets s o)
+    (P₀ : List (PathO X (S ⊕ O))) (nonempty₀ : P₀ ≠ [])
+    (faithful₀ : ∀ τ, τ ∈ P₀ → ∀ x, Holds x τ.decs → ∀ r, Entry x r → r = τ.out x)
+    (closed₀ : ClosedO pre P₀)
+    (checked₀ : ∀ τ, τ ∈ P₀ → ∀ x, pre x → Holds x τ.decs →
+      match τ.out x with | .inl t => Inv t | .inr o => MeetsX x o)
+    (P : List (PathO S (S ⊕ O))) (nonempty : P ≠ [])
+    (faithful : ∀ τ, τ ∈ P → ∀ s, Holds s τ.decs → ∀ r, Seg s r → r = τ.out s)
+    (closed : ClosedO Inv P)
+    (checked : ∀ τ, τ ∈ P → ∀ s, Inv s → Holds s τ.decs →
+      match τ.out s with | .inl t => Inv t | .inr o => Meets s o) :
+    ∀ x o, pre x → (Entry x (.inr o) ∨ ∃ s, Entry x (.inl s) ∧ Reaches Seg s o) → MeetsX x o := by
+  intro x o hx h
+  obtain ⟨τ, hτ, hh⟩ := coverageO pre P₀ nonempty₀ closed₀ x hx
+  have c := checked₀ τ hτ x hx hh
+  cases h with
+  | inl hd => rw [← faithful₀ τ hτ x hh _ hd] at c; exact c
+  | inr hs =>
+    obtain ⟨s, hs, hr⟩ := hs
+    rw [← faithful₀ τ hτ x hh _ hs] at c
+    exact kept₀ x s o hs (sound_cut Seg Inv Meets kept P nonempty faithful closed checked s o hr c)
+
 end AnyProof.Paths
 
 #print axioms AnyProof.Paths.sound
 #print axioms AnyProof.Paths.sound_outcomes
 #print axioms AnyProof.Paths.sound_cut
+#print axioms AnyProof.Paths.sound_every
+#print axioms AnyProof.Paths.sound_cut_entry

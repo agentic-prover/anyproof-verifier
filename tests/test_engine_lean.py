@@ -127,7 +127,7 @@ class Coverage(unittest.TestCase):
         self.assertNotIn("sorry", r.stdout + r.stderr)
         self.assertNotIn("sorry", path.read_text())
         axioms = re.findall(r"'AnyProof\.Paths\.(\w+)' depends on axioms: \[([^\]]*)\]", r.stdout)
-        self.assertEqual([n for n, _ in axioms], ["sound", "sound_outcomes", "sound_cut"])
+        self.assertEqual([n for n, _ in axioms], ["sound", "sound_outcomes", "sound_cut", "sound_every", "sound_cut_entry"])
         for name, used in axioms:
             self.assertEqual({x.strip() for x in used.split(",")}, {"propext", "Classical.choice", "Quot.sound"}, name)
 

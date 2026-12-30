@@ -482,6 +482,11 @@ class VerCors(backends.Backend):
     def look(node, func):
         """The names of the functions that are called; Untranslatable for a construct that is not on the list."""
         calls, labels = set(), {}
+        bools = set()
+        for n in walk(node):
+            if n.type in ("declaration", "parameter_declaration") and n.child_by_field_name("type").text.decode() in ("_Bool", "bool"):
+                for d in n.children_by_field_name("declarator"):
+                    bools.add((d.child_by_field_name("declarator") or d).text.decode())
         for n in walk(node):
             if not n.is_named:
                 continue
@@ -510,6 +515,8 @@ class VerCors(backends.Backend):
                 target = n.child_by_field_name("left") or n.child_by_field_name("argument")
                 if target.type != "identifier" or not (up.type == "expression_statement" or up.type == "for_statement"):
                     raise No("an assignment inside an expression")
+                if target.text.decode() in bools and (n.type == "update_expression" or n.child_by_field_name("operator").text.decode() != "="):
+                    raise No("arithmetic on a bool variable")      # b++ makes a bool 1; VerCors adds one
             if n.type == "call_expression":
                 called = n.child_by_field_name("function")
                 if called.type != "identifier":

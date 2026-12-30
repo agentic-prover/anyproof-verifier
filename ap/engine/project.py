@@ -521,6 +521,23 @@ def _further(text, lang, name, spec, paths=400, seconds=20):
             os.environ["ANYPROOF_FUNCTION_SECONDS"] = kept
 
 
+def asked(text, lang, report, chosen, path):
+    """backends.assist, without the passes of tools that read a C file as it stands where the project's switches make another function of it."""
+    changed = {}
+    if lang in ("c", "cpp") and path and os.path.isfile(str(path)):
+        from . import slice_c
+        changed = {e["name"]: why for e in report["functions"] for why in [slice_c.switched(str(path), e["name"])] if why}
+    try:
+        backends.assist(text, lang, report, chosen, dict({"path": str(path)}, **({"in_project": True} if changed else {})))
+    finally:
+        for e in report["functions"]:
+            b = e.get("backend") or {}
+            if e["name"] in changed and e["status"] in ("tool_proved", "bounded_proof", "bounded_no_violation") and b and "in the compiled project code" not in str(b.get("reason")):
+                b["status"] = e["status"] = "inconclusive"
+                b["reason"] = e["reason"] = "%s found nothing wrong, but it read the file without the project's switches, and %s" % (b.get("tool"), changed[e["name"]])
+                b.pop("within", None)
+
+
 def hybrid(text, lang, report, path, specs, chosen="auto"):
     """Installed verifiers, consulted for what traced execution left open, under one evidence rule:
 
@@ -545,7 +562,7 @@ def hybrid(text, lang, report, path, specs, chosen="auto"):
              for name, spec in specs.items()} if lang != "python" else specs
     report["specs"] = shown
     try:
-        backends.assist(text, lang, report, chosen, {"path": str(path)})
+        asked(text, lang, report, chosen, path)
     except Exception as e:      # a tool fault leaves every traced verdict as it was
         report["backend_error"] = "%s: %s" % (type(e).__name__, str(e)[:160])
     report["specs"] = specs
@@ -788,7 +805,7 @@ def check_file(root, name, timeout_ms=4000, fresh=False, extra=None, backend="au
     if not report.get("internal_error") and not single:
         report["cross_check_only"] = True
         try:
-            backends.assist(text, lang, report, backend, {"path": str(path)})
+            asked(text, lang, report, backend, path)
         except Exception as e:  # a backend fault leaves the engine's verdicts untouched
             report["backend_error"] = "%s: %s" % (type(e).__name__, str(e)[:160])
     return kept(root, file, unfit(report, two), text, lang, read, name, k, started)

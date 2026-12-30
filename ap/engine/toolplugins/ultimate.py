@@ -160,6 +160,31 @@ def shifts(code):
     return False
 
 
+# library functions whose effect on the function is only that it stops, or memory of its own
+KNOWN = {"malloc", "calloc", "free", "abort", "exit", "assert", "__assert_fail", "__assert_rtn", "__builtin_expect"}
+WHOLE = r"\s*\(\s*(?:unsigned\s+|signed\s+)?(?:char|short|int|long|long\s+long)(?:\s+int)?\s*\)"
+
+
+def misread(own, source, words):
+    """What the function uses that Ultimate was found to read differently from a compiler, or None. `own`: the user's own rows after
+    the preprocessor, blanked. Ultimate puts the members of a struct side by side, so every size, distance and address that
+    depends on padding is wrong; it takes `sizeof` of an array whose length is a variable from the variable's present value, the length of an
+    array given by `[n] =` from the number of its values, and it has a version of qsort of its own that leaves the array as it was."""
+    from .cpachecker import outer
+    if re.search(r"\bsizeof\b(?!%s)|\b\w*(?:offsetof|[aA]lignof(?:__)?|_Alignas|typeof(?:__)?)\b" % WHOLE, own):
+        return "the size or place of something other than an integer type"
+    if re.search(r"[{,]\s*(?:\[[^\]]*\]\s*(?:\.\w+\s*|\[[^\]]*\]\s*)*|(?:\.\w+\s*)+(?:\[[^\]]*\]\s*)*)=(?!=)", own):
+        return "first values given by place or name"
+    if re.search(r"\b(?:struct|union)\b", own) and (words & {"malloc", "calloc"} or re.search(
+            r"\b(?:void|char|int8_t|uint8_t|_Bool|bool)\b[^;,(){}]*\*|\([^();]*\*\s*\)", own)):
+        return "the bytes of a struct or union"
+    defined = set(re.findall(r"\b([A-Za-z_]\w*)\s*\([^;{}]*\)\s*\{\}", outer(own)[0]))
+    called = (set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", own)) - KEYWORDS | set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", _blank(source))) - set(
+        re.findall(r"\btypedef\b[^;]*?\b(\w+)\s*;", source))) & words
+    left = sorted(called - defined - KNOWN - KEYWORDS)
+    return "a function whose code it did not see (%s)" % ", ".join(left[:4]) if left else None
+
+
 class Ultimate(backends.Backend):
     name, langs, method, adapter = "ultimate", ("c",), backends.DEDUCTIVE, True
     trust = ("Ultimate Automizer's translation of C (LP64 data model) to Boogie, its trace-abstraction proof and "
@@ -355,7 +380,7 @@ class Ultimate(backends.Backend):
             return {"status": "inconclusive", "reason": "Ultimate was not run: %s" % e}
         own = _blank("\n".join(row if origin[i] is not None else "" for i, row in enumerate(source.split("\n"))))
         refused, words = state(own, func)
-        if OWN.search(own) or refused:
+        if OWN.search(own) or refused or re.search(r'^[ \t]*#[ \t]*include[ \t]*[^<\s]', text, re.M):       # a header of the project: not looked at
             return None          # see the module's text: a proof here would not be one of the real function
         memory = bool(re.search(r"\[|\*|->|&", _blank(source).replace("&&", "")))
         head = source + "\n" + "\n".join(decl) + "\n" + translate.C.HELPERS
@@ -384,9 +409,9 @@ class Ultimate(backends.Backend):
             if len(self.returned) > 200:
                 self.returned.clear()
             self.returned[key] = self.values(runs["reached"]["path"], f)[0]
-        return self.judge(runs, f, spec, req, ens, origin, seconds, words, backends.FramaC.strings(text, func))
+        return self.judge(runs, f, spec, req, ens, origin, seconds, words, backends.FramaC.strings(text, func), misread(own, source, words))
 
-    def judge(self, runs, f, spec, req, ens, origin, seconds, words, strings=False):
+    def judge(self, runs, f, spec, req, ens, origin, seconds, words, strings=False, odd=None):
         scope = "inputs that meet the requires clauses" if req else "unconstrained inputs"
         need = [runs[k] for k in ("proof", "memory") if k in runs]
         failures = []
@@ -428,6 +453,8 @@ class Ultimate(backends.Backend):
         if strings:
             return {"status": "inconclusive", "reason": "Ultimate Automizer proved it, but it takes strings inside the first values of a struct or an "
                                                         "array of arrays for something else, and the function uses a string"}
+        if odd:
+            return {"status": "inconclusive", "reason": "Ultimate Automizer proved it, but the function uses %s, which it was found to read differently from a compiler" % odd}
         shown = sum(1 for k, _, what in runs["proof"]["results"] if k == "PositiveResult" and "reach_error" in what)
         if shown != len(ens):
             return {"status": "inconclusive", "reason": "Ultimate Automizer listed %d of the %d ensures clauses as "

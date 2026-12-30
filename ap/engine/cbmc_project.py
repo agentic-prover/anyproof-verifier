@@ -413,6 +413,19 @@ def library(binary, cwd, words=None):
     return out
 
 
+LITERAL = re.compile(r"/\*.*?\*/|//[^\n]*|(\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*')", re.S)
+LONG_OCTAL = re.compile(r"(?<!\\)(?:\\\\)*\\[0-7]{3}[0-7]")
+
+
+def octal(text):
+    """Is there a character written as three octal digits with another octal digit behind it? In C "\\1012" is an A and a 2; CBMC (6.11)
+    takes all four digits for one character. `text` is a file before or after the preprocessor."""
+    return any(LONG_OCTAL.search(x) for x in LITERAL.findall(text.replace("\\\n", "")) if x)
+
+
+OCTAL = "CBMC found nothing wrong, but it reads an octal character with a further digit behind it differently from a compiler, and the code has one"
+
+
 def words_of(text, func):
     """The names that `func` can reach in a preprocessed file, more rather than less."""
     return {w for x in used(text, func) for w in WORD.findall(x)}
@@ -496,7 +509,7 @@ def check(path, func, spec, options=None):
         if r is None or r.returncode or not os.path.exists(os.path.join(w, "unit.gb")):
             why = re.findall(r"error[:,] *(.*)", (r.stdout + r.stderr) if r else "") or ["the compiler gave no reason"]
             return out("inconclusive", "CBMC's compiler could not read the file or the contract: %s" % why[0][:160])
-        linked, tried, outside = ["unit.gb"], set(), []
+        linked, tried, outside, files = ["unit.gb"], set(), [], [path]
         items, results, depth, seconds = None, None, DEPTH, int(options.get("timeout", SECONDS))
         for turn in range(4):
             binary = "unit.gb"
@@ -541,11 +554,13 @@ def check(path, func, spec, options=None):
                 r = run([tool("goto-cc"), "-c", f, "-o", name] + given + ["-I", os.path.dirname(f)], 60)
                 if r is not None and not r.returncode and os.path.exists(os.path.join(w, name)):
                     linked.append(name)
+                    files.append(f)
                     added = True
             if not added:
                 break
         base = compiled(["clang", "-E", "-w"] + given + [path]) if len(linked) == 1 else None
         models = library(binary, w, words_of(base, func) if base else None)
+        misread = any(x is None or octal(x) for x in ([base] if base else [compiled(["clang", "-E", "-w"] + given + [f]) for f in files]))
         assumed = ["pointers in the parameters are not null and point to one object each, in structures at most %d deep" % depth] if not sig[4] and (
             len(sig[2]) < len(sig[1]) or any(k is None for k in sig[2].values())) else []
         assumed += sizes
@@ -592,6 +607,8 @@ def check(path, func, spec, options=None):
         return out("inconclusive", "CBMC found nothing wrong, but the code of %s was not found, so that says little" % ", ".join(outside[:5]))
     if models:
         return out("inconclusive", MODEL % ", ".join(models[:5]))
+    if misread:
+        return out("inconclusive", OCTAL)
     if not reached:
         return out("inconclusive", "CBMC found no input that meets the requires clauses and returns within %d loop iterations" % unwind)
     why = unsteady(path, func, given)
