@@ -504,11 +504,11 @@ class Kani(Backend):
         AnyProof's own method does not list, are added to the report."""
         from . import kani_project, project, universal
         specs, entries, wanted, lines = report.get("specs") or {}, {}, {}, text.split("\n")
-        mine = {(e["name"], e.get("line")): e for e in report["functions"]}
+        mine = {(e["name"].replace("::", "."), e.get("line")): e for e in report["functions"]}
         for f in kani_project.listed(text):
-            entry = mine.get((f["name"], f["line"]))
+            entry = mine.get((f["name"].replace("::", "."), f["line"]))
             if entry is None:
-                if any(n == f["name"] for n, _ in mine):
+                if any(n == f["name"].replace("::", ".") for n, _ in mine):
                     continue            # two of one name: which one is meant is not plain
                 read = set()
                 spec = project.spec_above(lines, f["line"], "rust", read=read)

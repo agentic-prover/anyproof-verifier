@@ -108,7 +108,19 @@ def source_specs(text, lang, read=None):
         spec = spec_above(lines, f["line"], lang, inside.get(f["line"], ()), read)
         if spec:
             out[f["name"]] = spec
+    if lang == "rust":              # methods are tested although the reader of traced execution does not list them
+        for f in rust_methods(text):
+            spec = spec_above(lines, f["line"], lang, (), read)
+            if spec:
+                out.setdefault(f["name"], spec)
     return out
+
+
+def rust_methods(text):
+    try:
+        return [f for f in api.langtest.EXTRA["rust"].functions(text) if "::" in f["name"]]
+    except (ValueError, RecursionError, AttributeError):
+        return []
 
 
 _ENGINE = []
@@ -145,6 +157,14 @@ def crates(lang, path):
         return []
     from . import kani_project
     return kani_project.inputs(path)
+
+
+def packages(text, lang, path):
+    """[(name, digest)] of the other files of a Go file's package: a function is run with what it uses from them."""
+    if lang != "go":
+        return []
+    from .langplugins import go
+    return [(name, hashlib.sha256(body.encode()).hexdigest()) for name, body in go.neighbours(text, path)]
 
 
 def headers(text, path, seen=None):
@@ -295,6 +315,9 @@ def _check_function(a):
         only = os.environ.get("ANYPROOF_TESTED_ONLY")
         res = ({"status": "unsupported", "reason": "proof was not attempted: testing was chosen by %s" % only}
                if only else {"function": name, "status": "unsupported", "reason": unread} if unread else universal.check(text, lang, name, spec, max_paths, timeout_ms))
+        if lang == "rust" and res["status"] == "invalid_specification" and res.get("clauses") and all(
+                re.search(r"not available in clauses: \w+(?:\.\w+|\[[^\]]*\])*\.\w+$", b["problem"]) for b in res["clauses"]):
+            res = {"function": name, "status": "unsupported", "reason": "the contract speaks about the fields of a value, which AnyProof's own method does not read"}
         if not only and path and line and res["status"] == "unsupported" and lang in slices.MODULES:
             # something else in the file may be the reason: the function is cut out with what it uses
             res, alone = slices.check(text, lang, name, line, path, spec, max_paths, timeout_ms, res)
@@ -358,6 +381,9 @@ def traced_report(text, lang, specs, timeout_ms, max_paths=60, path=None):
     for k, f in enumerate(found):
         if lang not in universal.TRACERS and lang != "cpp":
             from . import testing
+            if lang == "go" and k == 0:
+                from .langplugins import go
+                text = go.package(text, path)
             known = [b.name for b in backends.REGISTRY if lang in b.langs and b.method == backends.DEDUCTIVE]
             why = ("there is no proof method of AnyProof's own for %s; a proof can come from %s" % (lang, " or ".join(known)) if known
                    else "there is no proof method for %s in this version" % lang)
@@ -368,9 +394,15 @@ def traced_report(text, lang, specs, timeout_ms, max_paths=60, path=None):
         res = {k: v for k, v in res.items() if k not in ("function", "callee_proofs")}
         out.append({"name": f["name"], "line": f.get("line"), "status": res["status"],
                     "reason": res.get("reason", ""), "universal": res, "properties": []})
+    tested = {(f["name"], f["line"]) for f in rust_methods(text)} if lang == "rust" else ()
     for f in left_out.missing(text, lang, out):
-        out.append({"name": f["name"], "line": f["line"], "status": "unsupported", "reason": f["why"],
-                    "universal": {"status": "unsupported", "reason": f["why"]}, "properties": []})
+        if lang == "rust" and "::" not in f["name"]:        # `Type::method`, as Rust and Kani write it
+            f = dict(f, name=f["name"].replace(".", "::", 1))
+        res = {"status": "unsupported", "reason": f["why"]}
+        if (f["name"], f["line"]) in tested:
+            from . import testing
+            res = testing.add({"status": "unsupported", "reason": "a method, which AnyProof's own method does not read"}, text, lang, f["name"], specs.get(f["name"]))
+        out.append({"name": f["name"], "line": f["line"], "status": res["status"], "reason": res["reason"], "universal": res, "properties": []})
     out.sort(key=lambda e: e.get("line") or 0)
     return {"functions": out, "method": "traced execution (%s)" % universal.VERSION}
 
@@ -510,7 +542,9 @@ def hybrid(text, lang, report, path, specs, chosen="auto"):
             from . import testing
             passed = []
             for i in items:
-                got = testing.confirm(text, lang, e["name"], specs.get(e["name"]), i["inputs"], passed)
+                if lang == "go":
+                    from .langplugins import go
+                got = testing.confirm(go.package(text, path) if lang == "go" else text, lang, e["name"], specs.get(e["name"]), i["inputs"], passed)
                 if got:
                     res = {"status": "counterexample_confirmed", "reason": "", "failures": [dict(
                         got, evidence="proposed by %s; the real function was run on this input" % e["backend"]["tool"])]}
@@ -626,7 +660,7 @@ def check_file(root, name, timeout_ms=4000, fresh=False, extra=None, backend="au
     if backend == "cross":
         backend = "auto"
     tools = [("universal", universal.VERSION)] + (others(text, path) if lang == "python" else []) + (
-        headers(text, path) if lang in ("c", "cpp", "objc") else []) + compilers(lang) + slices.inputs(lang, path) + crates(lang, path) + (
+        headers(text, path) if lang in ("c", "cpp", "objc") else []) + compilers(lang) + slices.inputs(lang, path) + crates(lang, path) + packages(text, lang, path) + (
         [(b.name, v) for b, v in backends.active(lang, one_tool or "auto")] if mixed or backend == "auto" else []) if single else (
         [(b.name, v) for b, v in backends.active(lang, backend)] if backend != "engine" else [])
     alone = None

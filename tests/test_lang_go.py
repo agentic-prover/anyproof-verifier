@@ -190,11 +190,11 @@ class GoIsTested(unittest.TestCase):
     def test_what_is_not_tested(self):
         got = self.functions(GO_SHAPES)
         self.assertEqual({n: f["status"] for n, f in got.items()}, {
-            "Stack.Size": "unsupported", "Same": "unsupported", "Div": "tested_no_violation",
+            "Stack.Size": "unsupported", "Same": "tested_no_violation", "Div": "tested_no_violation",
             "Above": "tested_no_violation", "Pair": "unsupported", "First": "unsupported",
             "Positive": "tested_no_violation"})
         self.assertIn("Not tested", got["Stack.Size"]["reason"])
-        self.assertIn("Not tested", got["Same"]["reason"])
+        self.assertIn("type parameters T = int and no others", got["Same"]["reason"])
         self.assertIn("(int, int)", got["Pair"]["reason"])
         self.assertIn("could not be evaluated", got["First"]["reason"])
         # the clause Go cannot express is named as not evaluated, next to the pass
@@ -231,7 +231,7 @@ class GoIsTested(unittest.TestCase):
         self.assertEqual((got["Sum"]["line"], got["Sum"]["ret"]), (4, "int64"))
         self.assertEqual([go.LANGUAGE.kind(t) for _, t in got["Sum"]["params"]], ["int", "int", "list:list:int", "float"])
         self.assertIsNone(got["P.M"]["params"][0][1])
-        self.assertIsNone(go.LANGUAGE.kind(got["V"]["params"][0][1]))
+        self.assertEqual((go.LANGUAGE.kind(got["V"]["params"][0][1]), got["V"]["go"]["spread"]), ("list:int", True))
 
 
 if __name__ == "__main__":

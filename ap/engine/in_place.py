@@ -27,6 +27,7 @@ HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sym")
 MARK = "ANYPROOF-PLACE "
 OPEN = ("unsupported", "inconclusive")
 SECONDS, EXAMPLES, FILE_SECONDS = 3.0, 120, 150.0
+LATE = "not run in its project: the %d seconds for this file were used up before its turn" % FILE_SECONDS
 CALM = (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Pass, ast.Delete)
 TOUCHES = re.compile(
     r"\b(shutil|subprocess|socket|ctypes|multiprocessing|pty|signal|sqlite3)\.|\brmtree\b|"
@@ -164,11 +165,15 @@ def hunt(path, functions):
     got, left, end = {}, list(functions), time.time() + FILE_SECONDS
     while left and time.time() < end:
         out = rows(job(path, left), min(end - time.time() + 5, 20 + len(left) * (SECONDS + 3)))
+        if not out and got and time.time() >= end:
+            break
         if not out or out[0].get("import"):
             return got, (out[0]["import"] if out else "the import did not finish")
         done = {(r["name"], r.get("line")) for r in out if "name" in r}
         got.update({(r["name"], r.get("line")): r for r in out if "name" in r})
         stuck = next(((r["start"], r.get("line")) for r in reversed(out) if "start" in r), None)
+        if stuck and stuck not in done and time.time() >= end:
+            break                   # the clock stopped this one, not its input
         if stuck and stuck not in done:
             got[stuck] = {"name": stuck[0], "line": stuck[1], "skipped": "a generated input stopped the test run"}
             done.add(stuck)
@@ -176,6 +181,8 @@ def hunt(path, functions):
         if len(rest) == len(left):
             break
         left = rest
+    for f in left if time.time() >= end else ():
+        got.setdefault((f["name"], f.get("line")), {"name": f["name"], "line": f.get("line"), "skipped": LATE})
     return got, None
 
 
@@ -254,6 +261,8 @@ def annotate(text, report, path, specs):
             if not promised:
                 e["no_contract"] = True
         elif r.get("skipped") or f or r.get("error"):
+            if r.get("skipped") == LATE:        # the answer depends on the machine's load: say so where it is read
+                e["reason"] = "%s. Hypothesis: %s (`--fresh` tries again)" % (was, LATE)
             e["in_place"] = r.get("skipped") or ("a failure was seen once and not again" if f else r["error"])
         else:
             c = r.get("counts") or {}

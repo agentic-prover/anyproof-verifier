@@ -44,6 +44,48 @@ class GoValues(unittest.TestCase):
         self.assertTrue(self.ask(body, {"ensures": ["len(m) == len(old(m))"]})["failure"])
         self.assertIsNone(self.ask(body, {"ensures": ["len(m) >= len(old(m))"]})["failure"])
 
+    def test_methods_of_numbers_and_lists(self):
+        up = "func (l Level) F() int { return int(l) }\n"
+        self.assertLess(self.ask(up, {"ensures": ["result >= 0"]}, "Level.F")["failure"]["inputs"]["l"], 0)
+        self.assertEqual(self.ask(up, {"ensures": ["result == l"]}, "Level.F").get("ran"), 60)
+        # the fields of a struct can depend on each other: made-up values would give false alarms
+        self.assertTrue(self.ask("func (n *Node) F() int { return 1 }\n", None, "Node.F")["skipped"])
+
+    def test_generic_functions(self):
+        body = "func F[S ~[]E, E any](s S, more ...E) int { return len(s) + len(more) }\n"
+        self.assertEqual(self.ask(body, {"ensures": ["result == len(s) + len(more)"]}).get("ran"), 60)
+        self.assertTrue(self.ask(body, {"ensures": ["result == len(s)"]})["failure"])
+        self.assertTrue(self.ask("func F[T interface{ Len() int }](x T) int { return x.Len() }\n")["skipped"])
+
+    def test_numbers_of_every_size(self):
+        self.assertEqual(self.ask("func F(b byte) byte { return b }\n", {"ensures": ["result < 255"]})["failure"]["inputs"], {"b": 255})
+        self.assertEqual(self.ask("func F(b int8) int8 { return -b }\n", {"ensures": ["result == -b"]})["failure"]["inputs"], {"b": -128})
+        self.assertEqual(self.ask("func F(b []uint8) uint8 { return b[0] }\n", {"requires": ["len(b) > 0"], "ensures": ["0 <= result <= 255"]}).get("failure"), None)
+        # above 63 bits the clause cannot be evaluated: never counted as holding
+        got = self.ask("func F(b uint64) uint64 { return b - 1 }\n", {"ensures": ["result >= 0"]})
+        self.assertFalse(got.get("ran") and not got.get("skipped") and not got.get("failure"), got)
+
+    def test_names_from_the_other_files_of_the_package(self):
+        import os
+        import tempfile
+        from ap.engine import project
+        files = {"a.go": "package p\n\nimport \"strings\"\n\n// ensures: result <= 10\nfunc Cut(n int) int {\n\tif n > limit(1) {\n\t\treturn top\n\t}\n\treturn n\n}\n\n"
+                         "func Up(s string) string { return strings.ToUpper(s) + tail(s) }\n\nfunc Sys() int { return onlyHere() }\n",
+                 "b.go": "package p\n\nimport \"unicode/utf8\"\n\nvar top = 10\n\nfunc limit(k int) int { return top }\n\nfunc tail(s string) string { if utf8.ValidString(s) { return s }; return \"\" }\n",
+                 "c_plan9.go": "package p\n\nfunc onlyHere() int { return 1 }\n", "d_test.go": "package p\n\nfunc limit(k int) int { return 0 }\n", "e.go": "package other\n\nvar top = 3\n"}
+        with tempfile.TemporaryDirectory() as d:
+            for name, body in files.items():
+                with open(os.path.join(d, name), "w") as fh:
+                    fh.write(body)
+
+            def ask():
+                return {f["name"]: f for f in project.check_file(d, "a.go")["functions"]}
+            got = ask()
+            self.assertEqual({n: f["status"] for n, f in got.items()}, {"Cut": "tested_no_violation", "Up": "tested_no_violation", "Sys": "unsupported"}, got)
+            with open(os.path.join(d, "b.go"), "w") as fh:      # a saved result does not outlive a change in the other file
+                fh.write(files["b.go"].replace("func limit(k int) int { return top }", "func limit(k int) int { return top + 5 }"))
+            self.assertEqual(ask()["Cut"]["status"], "counterexample_confirmed")
+
     def test_several_results(self):
         body = "func F(a, b int) (int, bool, error) { return a / b, true, nil }\n"
         self.assertIn("divide by zero", self.ask(body)["failure"]["outcome"])

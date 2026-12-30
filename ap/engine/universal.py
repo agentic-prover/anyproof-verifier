@@ -1490,6 +1490,18 @@ def plain_enum(c, tree):
             isinstance(m, ast.FunctionDef) and m.name.startswith("__") and m.name != "__str__" for m in c.body)
 
 
+def plain_record(c, tree):
+    """class P(NamedTuple) or class R(TypedDict) with annotated fields only, and for the first plain methods."""
+    got = {a.asname or a.name: a.name for n in tree.body if isinstance(n, ast.ImportFrom) and n.level == 0 and n.module == "typing"
+           for a in n.names if a.name in ("NamedTuple", "TypedDict")}
+    if len(c.bases) != 1 or not isinstance(c.bases[0], ast.Name) or c.bases[0].id not in got or c.decorator_list or any(
+            k.arg != "total" or not isinstance(k.value, ast.Constant) for k in c.keywords):
+        return False
+    named = got[c.bases[0].id] == "NamedTuple"
+    return all(isinstance(m, ast.AnnAssign) and isinstance(m.target, ast.Name) or isinstance(m, ast.Expr) and isinstance(m.value, ast.Constant) or
+               named and isinstance(m, ast.FunctionDef) and not m.name.startswith("_") for m in c.body)
+
+
 def class_parts(c):
     """[(names, nodes, reason or None)] for what stands in the body of a class: the reason says why that part cannot be used.
     A method that is only declared again for type checkers (@overload) is not a part."""
@@ -1772,7 +1784,7 @@ def rewritten_names(node):
 
 
 # Built-ins with nothing outside the program to reach, which the tracer has no meaning for: fine where the code just runs.
-RUN_BUILTINS = {"bin", "hex", "oct", "pow", "type", "complex"}
+RUN_BUILTINS = {"bin", "hex", "oct", "pow", "type", "complex", "AttributeError", "callable", "hasattr"}
 
 
 def bound_nowhere(tree):
@@ -1913,7 +1925,7 @@ def gate_once(text, name, foreign, needs, names, running, cut, wires):
     classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
     buildable = forms = class_forms(tree, foreign)
     if running:
-        buildable = dict(buildable, **{n: {} for n, c in classes.items() if plain_enum(c, tree)})
+        buildable = dict(buildable, **{n: {} for n, c in classes.items() if plain_enum(c, tree) or plain_record(c, tree)})
     # A name the tracer supplies is accepted only where the file imports that very name from
     # that very module: otherwise it would stand for something else in the real program.
     supplied = set()
@@ -1923,14 +1935,14 @@ def gate_once(text, name, foreign, needs, names, running, cut, wires):
         if running and isinstance(n, ast.ImportFrom) and n.level == 0 and n.module in RUN_INJECTED:
             supplied.update(a.name for a in n.names if a.asname is None and a.name in RUN_INJECTED[n.module])
     supplied -= set(defs) | set(classes)
-    pure = PURE | {"datetime"} if running else PURE         # what reads the clock is refused by its name (reaches_out)
+    pure = PURE | {"datetime", "typing", "collections.abc"} if running else PURE         # what reads the clock is refused by its name (reaches_out)
     library = {}                    # name bound by an import of a pure standard module -> its statement
     for n in tree.body:
         if isinstance(n, ast.Import):
             for a in n.names:
                 if a.name in pure:
                     library[a.asname or a.name.split(".")[0]] = n
-        elif isinstance(n, ast.ImportFrom) and n.level == 0 and n.module in PURE:
+        elif isinstance(n, ast.ImportFrom) and n.level == 0 and n.module in PURE | (pure & {"typing", "collections.abc"}):
             for a in n.names:
                 if a.name != "*":
                     library[a.asname or a.name] = n
@@ -2062,7 +2074,8 @@ def gate_once(text, name, foreign, needs, names, running, cut, wires):
     known = safe | set(library) | set(consts)
     # other tools read the notes of the parameters themselves and get them as they are
     # what the tester can make a value of stays too: enumerations, and classes of this and other files that can be defined
-    enums = {k for k, c in classes.items() if len(c.bases) == 1 and ast.unparse(c.bases[0]).split(".")[-1] in ("Enum", "IntEnum", "StrEnum", "Flag", "IntFlag")}
+    enums = {k for k, c in classes.items() if len(c.bases) == 1 and ast.unparse(c.bases[0]).split(".")[-1] in ("Enum", "IntEnum", "StrEnum", "Flag", "IntFlag")
+             or running and plain_record(c, tree)}
     makes = (lambda note: annotation_kind(note, class_kinds) is not None or note_names(note) <= known | enums | set(forms) | set(foreign)
              ) if wires else (lambda note: True)
     class_kinds = {k: v for k, v in forms.items() if not v["error"]}
@@ -2130,6 +2143,8 @@ def gate_once(text, name, foreign, needs, names, running, cut, wires):
                                     if n.id in defs or n.id in classes:
                                         asked.setdefault(n.id, f)
                                         todo.append(n.id)
+                                    elif running and n.id in library and all(a.name in pure for a in library[n.id].names if isinstance(library[n.id], ast.Import)):
+                                        keep["import " + n.id] = library[n.id]
                                     elif n.id not in safe:
                                         raise Refused("the class %s uses %s, which comes from outside" % (f, n.id))
                     continue
@@ -3728,10 +3743,10 @@ TRACERS = {"python": PythonTracer, "c": CTracer, "rust": RustTracer, "java": Jav
 
 # ---------------------------------------------------------------- the check
 
-def concrete(outcome):
+def concrete(outcome, named=False):
     """The plain value of an outcome, for comparing a traced and an untraced run."""
-    if "fail" in outcome:
-        return ("fail",)
+    if "fail" in outcome:       # which error: a contract may allow one and not the other
+        return ("fail", outcome["fail"] if named else None)
     if "skip" in outcome:
         return ("skip",)
     def norm(v):
@@ -4966,7 +4981,12 @@ def check_once(text, lang, name, spec=None, max_paths=200, timeout_ms=4000, extr
                                  "line": trace["outcome"].get("line") or None,
                                  "evidence": "the real function was run on this input and made that call"})
                 break
-            if concrete(real) != concrete(trace["outcome"]):
+            if concrete(real, python) != concrete(trace["outcome"], python):
+                if "fail" in real and "fail" in trace["outcome"] and not raises and real.get("line") not in raise_lines:
+                    # both fail, the tracer in another way: what counts is the real function
+                    failures.append({"inputs": named(values), "outcome": real["fail"], "line": real.get("line") or None,
+                                     "evidence": "the real function was run on this input and failed"})
+                    break
                 return {"function": name, "status": "inconclusive", "inputs": named(values),
                         "reason": "the traced and the untraced run disagree: the tracer does not describe this function"}
             if "fail" in trace["outcome"]:
@@ -5000,7 +5020,7 @@ def check_once(text, lang, name, spec=None, max_paths=200, timeout_ms=4000, extr
                             allowed = True
                     except (Refused, z3.Z3Exception) as err:
                         return {"function": name, "status": "unsupported", "reason": "raises clause %s: %s" % (text_, err)}
-                elif not raises and at in raise_lines:
+                elif not raises and at in raise_lines and real.get("line") in raise_lines:
                     allowed = True
                     raised.add(kind)
                 if not allowed:

@@ -158,5 +158,32 @@ class InPlace(unittest.TestCase):
         self.assertGreater(len(place.OUTSIDE), 30)
 
 
+class OutOfTime(unittest.TestCase):
+    """A busy machine: what was not reached is named, and no input is blamed for the clock."""
+
+    def hunt(self, answers, seconds):
+        clock, rows, now = [0.0], in_place.rows, in_place.time
+        def slow(job, limit):
+            clock[0] += seconds
+            return answers.pop(0) if answers else []
+        in_place.rows, in_place.time = slow, type("Clock", (), {"time": staticmethod(lambda: clock[0])})
+        try:
+            return in_place.hunt("m.py", [{"name": n, "line": k, "spec": {}} for k, n in enumerate("abc", 1)])
+        finally:
+            in_place.rows, in_place.time = rows, now
+
+    def test_the_rest_is_named(self):
+        got, why = self.hunt([[{"start": "a", "line": 1}, {"name": "a", "line": 1, "ran": 5}, {"start": "b", "line": 2}]], in_place.FILE_SECONDS + 1)
+        self.assertIsNone(why)
+        self.assertEqual(got[("a", 1)]["ran"], 5)
+        self.assertEqual([got[(n, k)]["skipped"] for n, k in (("b", 2), ("c", 3))], [in_place.LATE] * 2)
+
+    def test_an_input_that_stops_the_run_is_still_blamed(self):
+        got, why = self.hunt([[{"start": "a", "line": 1}], [{"name": "b", "line": 2, "ran": 1}, {"name": "c", "line": 3, "ran": 1}]], 1)
+        self.assertIsNone(why)
+        self.assertIn("generated input stopped", got[("a", 1)]["skipped"])
+        self.assertEqual((got[("b", 2)]["ran"], got[("c", 3)]["ran"]), (1, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

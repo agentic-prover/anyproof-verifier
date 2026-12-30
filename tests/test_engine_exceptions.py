@@ -37,7 +37,18 @@ class Exceptions(unittest.TestCase):
     def test_what_tracing_or_the_machine_could_cause(self):
         for name in ("AttributeError", "NameError", "RecursionError", "MemoryError"):
             body = "    try:\n        return n\n    except %s:\n        return 0\n" % name
-            self.assertEqual(status(body, "result == n"), "unsupported", name)
+            # running it is fine where the error can only come from the code itself; a proof is not
+            self.assertEqual(status(body, "result == n"), "tested_no_violation" if name == "AttributeError" else "unsupported", name)
+
+    def test_the_real_error_counts_and_not_the_traced_one(self):
+        # A width given as `*` stops the traced run with a TypeError and not the real one, which fails later in another way.
+        # Up to 0.9.7 any two errors counted as the same, and AnyProof's own method called this proved.
+        from ap.engine import universal
+        body = "import binascii\n\ndef f(num: int, n: int) -> int:\n%s    p = '%%0*x' %% (2 * n, num)\n    return len(binascii.a2b_hex(p.encode()))\n"
+        got = universal.check(body % "    if n != 0:\n        return 1\n", "python", "f", {"raises": {"TypeError": "n == 0"}}, 60, 4000)
+        self.assertEqual(got["status"], "inconclusive", got)
+        got = universal.check(body % "", "python", "f", None, 60, 4000)
+        self.assertEqual((got["status"], got["failures"][0]["outcome"]), ("counterexample_confirmed", "Error"), got)
 
 
 if __name__ == "__main__":

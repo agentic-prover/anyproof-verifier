@@ -62,7 +62,11 @@ def python(text, name, spec, source=None, wanted=200, seconds=6.0, given=None, g
 def other(lang):
     def run(text, name, spec, source=None):
         from . import langtest
-        return langtest.test(langtest.LANGUAGES.get(lang) or langtest.EXTRA[lang], text, name, spec)
+        plug = langtest.LANGUAGES.get(lang) or langtest.EXTRA[lang]
+        got = langtest.test(plug, text, name, spec)
+        if lang == "go" and got.get("ran"):         # a generic function was run with one choice of types
+            got["types"] = next((f.get("said") for f in plug.functions(text) if f["name"] == name), None)
+        return got
     return run
 
 
@@ -124,6 +128,8 @@ def add(result, text, lang, name, spec, source=None, got=None):
             why.rstrip("."), got["big"], "s" if got["big"] > 1 else "")
     if got.get("outside") and got.get("ran") and not got.get("failure"):
         why = "%s. %d more generated inputs lead into a part of the code that is not analysed, and say nothing" % (why.rstrip("."), got["outside"])
+    if got.get("types"):
+        why = "%s. %s" % (why.rstrip("."), got["types"])
     if got.get("left") and got.get("ran") and not got.get("failure"):
         why = "%s. In the generated calls %s stayed at the default or empty" % (why.rstrip("."), ", ".join(got["left"]))
     if partly and not got.get("failure"):

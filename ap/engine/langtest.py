@@ -12,6 +12,7 @@ which the real function broke its contract, and is reported with that input.
 A plug-in is a subclass of `Language`; see `TypeScript` for the reference.
 """
 import ast
+import itertools
 import json
 import os
 import random
@@ -76,7 +77,8 @@ def make(kind, rng, pool):
             return rng.choice(pool) + rng.choice((-1, 0, 0, 1))
         if r < 0.95:
             return rng.randint(-100, 100)
-        return rng.choice((-1, 1)) * rng.choice((1000, 46341, 2 ** 31 - 1))
+        v = rng.choice((-1, 1)) * rng.choice((1000, 46341, 2 ** 31 - 1))
+        return -2 ** 31 if v == 1 - 2 ** 31 else v          # the smallest one is the one without an opposite
     if kind == "float":
         return rng.choice((0.0, 1.0, -1.0, 0.5, 2.5, -3.25, float(rng.randint(-50, 50))))
     if kind == "str":
@@ -267,12 +269,8 @@ WIDE = {
 LOOPS = re.compile(r"\b(?:for|foreach|while|until|loop|repeat|do|recur|goto|fold\w*|times|upto|iterate)\b")
 
 
-def at_the_limits(lang, text, fn, kinds, seed, wanted=24):
-    """Cases with some 64-bit parameters near their type's limits, or None. Not for a function
-    with a loop or a call of itself: counting to 2^63 does not end."""
-    limits = [WIDE.get(lang.name, {}).get("".join((t or "").split())) for _, t in fn["params"]]
-    if not any(limits):
-        return None
+def repeats(lang, text, fn):
+    """Whether the function has a loop or a call of itself."""
     lines = text.split("\n")
     start = max(0, (fn.get("line") or 1) - 1)
     later = [f["line"] - 1 for f in lang.functions(text) if (f.get("line") or 0) - 1 > start]
@@ -281,7 +279,30 @@ def at_the_limits(lang, text, fn, kinds, seed, wanted=24):
     before = r"[\w-]" if lang.name == "clojure" else r"\w"        # there `-` can be part of a name
     uses = [m.start() for m in re.finditer(r"(?<!%s)%s(?!\w)" % (before, own), body)]
     heads = [u for u in uses if u == 0 or body[u - 1] == "\n"]        # Haskell: a signature and equations
-    if LOOPS.search(body) or len(uses) - len(heads) > (0 if heads else 1):
+    return bool(LOOPS.search(body)) or len(uses) - len(heads) > (0 if heads else 1)
+
+
+def the_ends(kinds, cases, low, high, most=24):
+    """Cases with the smallest and the largest number: each parameter alone, the others as in an ordinary case, and together."""
+    values = {"int": (low, high), "list:int": ([low], [high], [high, low], [high, high])}
+    at = [i for i, k in enumerate(kinds) if k in values]
+    out = [cases[n % len(cases)][:i] + [v] + cases[n % len(cases)][i + 1:] for n, (i, v) in enumerate((i, v) for i in at for v in values[kinds[i]])]
+    if 1 < len(at) <= 4:
+        for n, vs in enumerate(itertools.product(*(values[kinds[i]][:2] for i in at))):
+            case = list(cases[n % len(cases)])
+            for i, v in zip(at, vs):
+                case[i] = v
+            out.append(case)
+    return out[:most]
+
+
+def at_the_limits(lang, text, fn, kinds, seed, wanted=24):
+    """Cases with some 64-bit parameters near their type's limits, or None. Not for a function
+    with a loop or a call of itself: counting to 2^63 does not end."""
+    limits = [WIDE.get(lang.name, {}).get("".join((t or "").split())) for _, t in fn["params"]]
+    if not any(limits):
+        return None
+    if repeats(lang, text, fn):
         return None
     rng, out = random.Random(seed), []
     for _ in range(wanted):
@@ -302,11 +323,16 @@ def test(lang, text, name, spec, wanted=200, seed=20261228, given=None):
     """What `run_cases` finds on generated inputs; if nothing fails, a small second batch at the
     limits of 64-bit parameters. Only a failure of the second batch changes the answer."""
     got = run_cases(lang, text, name, spec, wanted, seed, given)
+    died = got.pop("died", False) or got.get("big") or got.get("slow")
+    if given is None and died and not got.get("failure"):       # perhaps it reserves as much memory as a number says
+        plain = run_cases(lang, text, name, spec, wanted, seed, None, ends=False)
+        plain.pop("died", None)
+        got = plain if plain.get("ran") else got
     if given is not None or got.get("failure") or not got.get("ran"):
         return got
     fn = next(f for f in lang.functions(text) if f["name"] == name)
     kinds = kinds_of(lang, fn)
-    cases = at_the_limits(lang, text, fn, kinds, seed) if all(k and not k.startswith("go:") for k in kinds) else None
+    cases = at_the_limits(lang, text, fn, kinds, seed) if all(k and not k.startswith(("go:", "rs:")) for k in kinds) else None
     if cases:
         more = run_cases(lang, text, name, spec, wanted, seed, cases)
         if more.get("failure"):
@@ -320,12 +346,12 @@ def kinds_of(lang, fn):
     return [(lang.kind(t) if t else None) or k for (_, t), k in zip(fn["params"], known)]
 
 
-def run_cases(lang, text, name, spec, wanted, seed, given):
+def run_cases(lang, text, name, spec, wanted, seed, given, ends=True):
     """`one_run`, again without an input that used up the memory or the time (`lang.tells`: the harness says on which input it is).
     Such an input is counted: nothing is known about it."""
     left_out, big, slow = set(), 0, 0
     while True:
-        got = one_run(lang, text, name, spec, wanted, seed, given, left_out)
+        got = one_run(lang, text, name, spec, wanted, seed, given, left_out, ends)
         at = got.pop("stuck", None)
         if at is None or given is not None or len(left_out) >= 3:
             break
@@ -338,7 +364,7 @@ def run_cases(lang, text, name, spec, wanted, seed, given):
     return got
 
 
-def one_run(lang, text, name, spec, wanted, seed, given, left_out=()):
+def one_run(lang, text, name, spec, wanted, seed, given, left_out=(), ends=True):
     """{"ran": n, "failure": {...} or None, "unread": [...]} or {"skipped": reason}.
     `given` is a list of cases to run in place of generated ones (a tool's counterexample to
     confirm on the real function).
@@ -401,7 +427,7 @@ def one_run(lang, text, name, spec, wanted, seed, given, left_out=()):
     lo, hi = lang.int_range
 
     def fit(v, kind):
-        if kind.startswith(("js:", "go:")):
+        if kind.startswith(("js:", "go:", "rs:")):
             return v
         if kind == "int":
             return max(lo, min(hi, v))
@@ -416,6 +442,8 @@ def one_run(lang, text, name, spec, wanted, seed, given, left_out=()):
         if m:
             return {"skipped": "not run on generated inputs: it uses %s" % m.group(0).strip()[:40]}
     cases = given if given is not None else [[fit(lang.make(k, rng, pool), k) for k in kinds] for _ in range(wanted * 6)]
+    if given is None and ends and not repeats(lang, whole, fn):       # counting to 2^31 takes too long; some generated cases do it anyway
+        cases[60:60] = the_ends(kinds, cases, lo, hi)        # after ordinary ones: a small input that fails is easier to read
     cases = [c for k, c in enumerate(cases) if k not in left_out] if left_out else cases
     if lang.name in ("c", "cpp"):       # the printed clauses are read by the same compiler as the file
         why = names.reason(text, lang.name)
@@ -431,12 +459,13 @@ def one_run(lang, text, name, spec, wanted, seed, given, left_out=()):
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(program)
         out = None
-        for argv, limit in lang.command(path, work):
+        steps = lang.command(path, work)
+        for argv, limit in steps:
             try:
                 r = procs.run(argv, limit, work, lang.environment(work))
             except subprocess.TimeoutExpired as e:
                 return dict(stuck(lang, e.stderr, "time", params, cases, left_out),
-                            skipped="the test program did not finish in %d seconds%s" % (limit, on_input(lang, e.stderr, params, cases)))
+                            skipped="the test program did not finish in %d seconds%s" % (limit, on_input(lang, e.stderr, params, cases)), died=argv is steps[-1][0])
             if r.returncode != 0:
                 rows = [x for x in (r.stderr or r.stdout).strip().split("\n") if x.strip()]
                 told = [x for x in rows if x.startswith("not tested:")]
@@ -444,9 +473,9 @@ def one_run(lang, text, name, spec, wanted, seed, given, left_out=()):
                     return {"skipped": told[-1][len("not tested:"):].strip()[:300]}
                 if "heap out of memory" in r.stderr:
                     return dict(stuck(lang, r.stderr, "memory", params, cases, left_out), skipped="it used all the memory it was given%s" % (
-                        on_input(lang, r.stderr, params, cases)))
+                        on_input(lang, r.stderr, params, cases)), died=True)
                 first = [x.replace(work + "/", "") for x in rows if "error" in x.lower()] or rows[-1:]
-                return {"skipped": "the test program could not be built or run: %s" % (first[0].strip()[:200] if first else "")}
+                return {"skipped": "the test program could not be built or run: %s" % (first[0].strip()[:200] if first else ""), "died": argv is steps[-1][0]}
             out = r.stdout
     line = [x for x in (out or "").strip().split("\n") if x.startswith("{")]
     if not line:

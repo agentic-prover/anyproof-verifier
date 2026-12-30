@@ -7,9 +7,13 @@ generated inputs, and a counterexample proposed by a tool is run here on the rea
 
 What is run: a free function of the file whose parameters are integers (i8 to i128, u8 to u128,
 isize, usize), `bool`, `f64`, `&str`, `String`, `Vec<T>`, `&[T]`, `&mut [T]`, `&Vec<T>`, arrays
-`[T; N]` (N a number up to 64) and references to these, nested. Generic functions, explicit
-lifetimes, `impl`/`dyn` types, `Option` parameters, methods, `unsafe fn` and `async fn` are not
-run. The file is compiled unchanged, once, with the harness appended as a module of its own
+`[T; N]` (N a number up to 64) and references to these, nested; and `char`, `f32`, `Option`,
+tuples, `HashMap`, `BTreeMap`, enums without data and structs of the file (`rich`). A struct is
+written out field by field when all its fields are public or the file has no constructor for it;
+otherwise it is made by one of its constructors, followed by up to five calls of its own methods
+that change it. Methods in `impl T` are run too, with `self` made in the same way; clauses read its
+fields (`self.items`). A constructor or a change that panics makes no input. Generic functions,
+explicit lifetimes, `impl`/`dyn` types, methods of traits, `unsafe fn` and `async fn` are not run. What is left of the file is compiled unchanged, once, with the harness appended as a module of its own
 (`rustc`, one file, no cargo, output in the temporary work folder only).
 
 Values. Generated integers are clipped to the range of the declared type (a `u8` gets 0..255),
@@ -44,17 +48,18 @@ process that logs each case before the call; when the child dies inside a call, 
 run again alone, and only if it dies again is it the failure. Every other failure is confirmed
 the same way. An allocation the harness's memory limit (4 GB) refuses is not a failure.
 
-Not run: a file that uses `std::fs|io|net|process|env|time|thread|sync` (and the like),
+The function is cut out with everything it can reach (`needed`). Not run: one that reaches `std::fs|io|net|process|env|time|thread|sync` (and the like),
 `extern`, `unsafe`, `static mut` or a static with interior mutability, `rand`, a macro defined
 in the file, `mod name;` (another file), compile-time file or environment reads, or its own
 `fn main`. `HashMap` and `HashSet` are run although their iteration order differs from process
 to process: a result that depends on it can differ between runs.
 """
 import ast
+import json
 import os
 import re
 
-from ..langtest import Language, Unreadable
+from ..langtest import Language, Unreadable, make as langtest_make
 
 INTS = {"i8": (-2 ** 7, 2 ** 7 - 1), "i16": (-2 ** 15, 2 ** 15 - 1), "i32": (-2 ** 31, 2 ** 31 - 1),
         "i64": (-2 ** 63, 2 ** 63 - 1), "i128": (-2 ** 127, 2 ** 127 - 1), "isize": (-2 ** 63, 2 ** 63 - 1),
@@ -69,6 +74,7 @@ KEYWORDS = set("as break const continue crate else enum extern false fn for if i
                "return self Self static struct super trait true type unsafe use where while async await dyn abstract become "
                "box do final macro override priv typeof unsized virtual yield try gen union".split())
 SHOWN_ERRORS = set(INTS) | {"String", "&str", "&'staticstr", "bool", "char", "()", "f64", "f32"}
+RICH = ("char", "f32", "opt", "tup", "map", "enum", "rec", "made")
 OUTSIDE = r"fs|io|net|process|env|time|thread|sync|os|ffi|alloc|arch|panic|task|future|intrinsics|ptr|hint|backtrace|simd"
 
 
@@ -85,6 +91,171 @@ def split_top(text):
             start = i + 1
     parts.append(text[start:])
     return [p.strip() for p in parts if p.strip()]
+
+
+def declared(text):
+    """{name: {...}} of the file's own types without type parameters: a struct with its fields and whether all are public, an
+    enum with its variants, and for each the constructors and the methods that change it, from its own `impl` blocks."""
+    from .. import front_ts
+    F, tx = front_ts.F, front_ts.tx
+    out = {}
+    root = front_ts.parser("rust").parse(text.encode()).root_node
+    for n in root.children:
+        if n.type not in ("struct_item", "enum_item") or F(n, "type_parameters") is not None:
+            continue
+        body, name = F(n, "body"), tx(F(n, "name"))
+        kids = [c for c in body.children if c.is_named and c.type not in COMMENTS + ("attribute_item",)] if body is not None else []
+        d = {"name": name, "fields": None, "variants": None, "open": True, "make": [], "change": []}
+        if n.type == "enum_item":
+            if kids and all(c.type == "enum_variant" and F(c, "body") is None for c in kids):
+                d["variants"] = [tx(F(c, "name")) for c in kids]
+        elif body is None:
+            d.update(fields=[], tuple=False, unit=True)
+        elif body.type == "field_declaration_list":
+            d.update(fields=[(tx(F(c, "name")), tx(F(c, "type"))) for c in kids if c.type == "field_declaration"], tuple=False,
+                     open=all(any(x.type == "visibility_modifier" for x in c.children) for c in kids if c.type == "field_declaration"))
+        else:
+            seen, fields, shown = False, [], True
+            for c in kids:
+                if c.type == "visibility_modifier":
+                    seen = True
+                    continue
+                fields.append((str(len(fields)), tx(c)))
+                shown, seen = shown and seen, False
+            d.update(fields=fields, tuple=True, open=shown)
+        out[name] = d
+    for n, owner, f in methods(root):
+        d = out.get(owner)
+        if d is None or f["why"]:
+            continue
+        ret = re.sub(r"\s+", "", re.sub(r"\bSelf\b", owner, f["ret"] or ""))
+        if not f["self"] and re.fullmatch(r"(?:Option<%s>|(?:io::|std::io::|fmt::)?Result<%s(?:,.*)?>|%s)" % ((re.escape(owner),) * 3), ret):
+            d["make"].append(dict(f, sure=ret == owner))
+        elif f["self"] == "&mut self":
+            d["change"].append(f)
+    return out
+
+
+def methods(root):
+    """(node, type, {"name", "self", "params", "ret", "why"}) of the methods in `impl T { ... }` for a type without parameters."""
+    from .. import front_ts
+    F, tx = front_ts.F, front_ts.tx
+    for n in root.children:
+        if n.type != "impl_item" or F(n, "trait") is not None or F(n, "type_parameters") is not None or F(n, "type").type != "type_identifier":
+            continue
+        for m in F(n, "body").children if F(n, "body") is not None else []:
+            if m.type != "function_item":
+                continue
+            me, params = None, []
+            for p in front_ts.named(F(m, "parameters")):
+                if p.type == "self_parameter":
+                    me = " ".join(tx(p).replace("& ", "&").split())
+                elif p.type == "parameter":
+                    q = F(p, "pattern")
+                    params.append((tx(q), tx(F(p, "type"))) if q is not None and q.type == "identifier" else (tx(p)[:30], None))
+                elif p.type not in COMMENTS + ("attribute_item",):
+                    params.append((tx(p)[:30], None))
+            ret = F(m, "return_type")
+            yield m, tx(F(n, "type")), {"name": tx(F(m, "name")), "self": me, "params": params, "ret": tx(ret) if ret is not None else None,
+                                         "why": unusable(m)}
+
+
+def unusable(n):
+    from .. import front_ts
+    mods = " ".join(front_ts.tx(c) for c in n.children if c.type == "function_modifiers").split()
+    if front_ts.F(n, "type_parameters") is not None:
+        return "a type or lifetime parameter"
+    for word, why in (("unsafe", "an unsafe function"), ("async", "an async function"), ("extern", "a function with a foreign calling convention")):
+        if word in mods:
+            return why
+
+
+def rich(text, types, depth=0):
+    """Like `parse_type`, and besides: `char`, `f32`, options, tuples, maps and the file's own types. The base is then ("char",),
+    ("f32",), ("opt", type), ("tup", types), ("map", name, key, value), ("enum", name, variants), ("rec", name, [(field, type)],
+    tuple-like) or ("made", name, constructors, changes), where the last two are lists of (name, sure, types)."""
+    t = " ".join((text or "").split())
+    if not t or depth > 4:
+        return None
+    plain = parse_type(t, depth > 0)
+    if plain:
+        return plain
+    again = lambda x: rich(x, types, depth + 1)
+    m = re.match(r"^&\s*(?:'(?:static|_)\s*)?(mut\b\s*)?(.*)$", t)
+    if m:
+        if depth:
+            return None
+        mode, inner = "mut" if m.group(1) else "ref", m.group(2).strip()
+        if re.match(r"^\[[^;]*\]$", inner):
+            el = again(inner[1:-1])
+            return (mode, ("slice", el)) if el else None
+        got = rich(inner, types, depth)
+        return (mode, got[1]) if got and got[0] == "own" else None
+    own = lambda base: ("own", base)
+    if t in ("char", "f32"):
+        return own((t,))
+    if t.startswith("(") and t.endswith(")") and t != "()":
+        parts = [again(x) for x in split_top(t[1:-1])]
+        return own(("tup", parts)) if 2 <= len(parts) <= 4 and all(parts) else None
+    m = re.match(r"^\[(.*);\s*(\d+)(?:usize)?\s*\]$", t)
+    if m and int(m.group(2)) <= MAX_ARRAY:
+        el = again(m.group(1))
+        return own(("array", el, int(m.group(2)))) if el else None
+    m = re.match(r"^(?:std::\w+::)?(Vec|Option|HashMap|BTreeMap)\s*<(.*)>$", t)
+    if m:
+        parts = [again(x) for x in split_top(m.group(2))]
+        if not all(parts) or len(parts) != (2 if m.group(1).endswith("Map") else 1):
+            return None
+        if len(parts) == 2:
+            return own(("map", m.group(1), parts[0], parts[1])) if parts[0][1][0] in ("int", "bool", "str", "char") else None
+        return own(("vec" if m.group(1) == "Vec" else "opt", parts[0]))
+    d = types.get(t)
+    if not d:
+        return None
+    if d["variants"]:
+        return own(("enum", t, d["variants"]))
+    if d["fields"] is not None and (d["open"] or not d["make"]):        # nothing in the file says that some values are not meant
+        fields = [(f, rich(k, types, depth + 1)) for f, k in d["fields"]]
+        return own(("rec", t, fields, d["tuple"])) if all(k for _, k in fields) else None
+    made = lambda f: (f["name"], f.get("sure", True), [rich(re.sub(r"\bSelf\b", t, k or ""), types, 3) for _, k in f["params"]])
+    ways = [x for x in map(made, sorted(d["make"], key=lambda f: f["name"] != "new")) if all(x[2])][:3]
+    return own(("made", t, ways, [x for x in map(made, d["change"]) if all(x[2])][:6])) if ways else None
+
+
+def has_rich(tree):
+    return tree[1][0] in RICH or any(has_rich(x) for x in tree[1][1:] if isinstance(x, (tuple, list)) and len(x) == 2 and x[0] in ("own", "ref", "mut"))
+
+
+def invent(tree, rng, pool):
+    """A value for a tree; `shape` fits it to the declared type afterwards."""
+    base = tree[1]
+    k, again = base[0], lambda t: invent(t, rng, pool)
+    if k in ("int", "bool", "str"):
+        return langtest_make(k, rng, pool)
+    if k in ("float", "f32"):
+        return langtest_make("float", rng, pool)
+    if k == "char":
+        return rng.choice("ab0 9A-z.") if rng.random() < 0.9 else "\u00e9"
+    if k in ("vec", "slice", "array"):
+        return [again(base[1]) for _ in range(rng.choice((0, 1, 1, 2, 3, 4, 5)))]
+    if k == "opt":
+        return None if rng.random() < 0.25 else again(base[1])
+    if k == "tup":
+        return [again(t) for t in base[1]]
+    if k == "map":
+        out = []
+        for _ in range(rng.choice((0, 1, 2, 3, 4))):
+            key = again(base[2])
+            if all(key != q for q, _ in out):
+                out.append([key, again(base[3])])
+        return out
+    if k == "enum":
+        return rng.choice(base[2])
+    if k == "rec":
+        return {f: again(t) for f, t in base[2]}
+    name, sure, args = rng.choice(base[2][:1] * 2 + base[2])
+    calls = [rng.choice(base[3]) for _ in range(rng.choice((0, 1, 2, 3, 5)))] if base[3] else []
+    return {"%s::%s" % (base[1], name): [again(t) for t in args], "then": [[c[0]] + [again(t) for t in c[2]] for c in calls]}
 
 
 def parse_type(text, element=False):
@@ -149,14 +320,26 @@ def store(tree, top=True):
         return "f64"
     if base[0] == "str":
         return "String" if top or base[1] == "String" else "&'static str"
+    if base[0] in ("char", "f32"):
+        return base[0]
+    if base[0] == "opt":
+        return "Option<%s>" % store(base[1], False)
+    if base[0] == "tup":
+        return "(%s)" % ", ".join(store(t, False) for t in base[1])
+    if base[0] == "map":
+        return "std::collections::%s<%s, %s>" % (base[1], store(base[2], False), store(base[3], False))
+    if base[0] in ("enum", "rec", "made"):
+        return "super::" + base[1]
     if base[0] == "array":
         return "[%s; %d]" % (store(base[1], False), base[2])
     return "Vec<%s>" % store(base[1], False)
 
 
-def passed(tree, name):
-    """How the owned value is handed to the function."""
+def passed(tree, name, at=0):
+    """How the owned value is handed to the function. One of a type that may have no `clone` is made a second time."""
     mode, base = tree
+    if mode == "own" and has_rich(tree):
+        return "ap_case(ap_i).%d" % at
     if mode == "own":
         return "%s.clone()" % name
     if base[0] == "str" and base[1] == "str":
@@ -167,6 +350,8 @@ def passed(tree, name):
 
 
 def blank(base):
+    if base[0] in RICH:
+        raise Unreadable("an array of a type without a plain first value")
     return {"int": 0, "bool": False, "float": 0.0, "str": ""}.get(base[0], [blank(base[1][1])] * base[2] if base[0] == "array" else [])
 
 
@@ -190,6 +375,8 @@ def shape(v, tree):
         if not isinstance(v, str):
             raise Unreadable("a value that is not a string where a string is declared")
         return v
+    if base[0] in RICH:
+        return shape_rich(v, base)
     if not isinstance(v, (list, tuple)):
         raise Unreadable("a value that is not a list where a sequence is declared")
     items = [shape(x, base[1]) for x in v]
@@ -197,6 +384,81 @@ def shape(v, tree):
         n = base[2]
         items = (items * (n // len(items) + 1))[:n] if items else [blank(base[1][1]) for _ in range(n)]
     return items
+
+
+def shape_rich(v, base):
+    k, wrong = base[0], Unreadable("a value of another form than %s" % base[0])
+    if k == "f32":
+        return shape(v, ("own", ("float",)))
+    if k == "char":
+        if not isinstance(v, str) or len(v) != 1:
+            raise wrong
+        return v
+    if k == "opt":
+        return None if v is None else shape(v, base[1])
+    if k == "enum":
+        if v not in base[2]:
+            raise wrong
+        return v
+    if k == "rec":
+        if not isinstance(v, dict) or set(v) != {f for f, _ in base[2]}:
+            raise wrong
+        return {f: shape(v[f], t) for f, t in base[2]}
+    if k == "made":
+        way = next(((n, a) for n, _, a in base[2] if isinstance(v, dict) and "%s::%s" % (base[1], n) in v), None)
+        if way is None:
+            raise wrong
+        key, steps = "%s::%s" % (base[1], way[0]), {n: a for n, _, a in base[3]}
+        if len(v[key]) != len(way[1]) or any(c[0] not in steps or len(c) - 1 != len(steps[c[0]]) for c in v.get("then", [])):
+            raise wrong
+        return {key: [shape(x, t) for x, t in zip(v[key], way[1])],
+                "then": [[c[0]] + [shape(x, t) for x, t in zip(c[1:], steps[c[0]])] for c in v.get("then", [])]}
+    if not isinstance(v, (list, tuple)):
+        raise wrong
+    if k == "tup":
+        if len(v) != len(base[1]):
+            raise wrong
+        return [shape(x, t) for x, t in zip(v, base[1])]
+    out = []
+    for key, x in v:                # clipping can make two keys one: the last one counts, as in the map
+        key = shape(key, base[2])
+        out = [q for q in out if q[0] != key] + [[key, shape(x, base[3])]]
+    return out
+
+
+def value_rich(v, base):
+    k, one = base[0], lambda x, t: value(x, t, False)
+    if k == "f32":
+        return "(%s as f32)" % float_literal(v)
+    if k == "char":
+        return "'%s'" % ("\\'" if v == "'" else '"' if v == '"' else string_literal(v)[1:-1])
+    if k == "opt":
+        return "None" if v is None else "Some(%s)" % one(v, base[1])
+    if k == "tup":
+        return "(%s)" % ", ".join(one(x, t) for x, t in zip(v, base[1]))
+    if k == "map":
+        return "std::collections::%s::from([%s])" % (base[1], ", ".join("(%s, %s)" % (one(a, base[2]), one(b, base[3])) for a, b in v))
+    if k == "enum":
+        return "super::%s::%s" % (base[1], v)
+    if k == "rec":
+        return "super::%s { %s }" % (base[1], ", ".join("%s: %s" % (f, one(v[f], t)) for f, t in base[2]))
+    # by the type's own constructor, as another module would, and then some of its own changes
+    given = lambda xs, ts: ", ".join(lent(one(x, t) if t[1][0] != "str" else value(x, t), t) for x, t in zip(xs, ts))
+    name, sure, args = next(w for w in base[2] if "%s::%s" % (base[1], w[0]) in v)
+    steps = {n: a for n, _, a in base[3]}
+    return "{ let mut ap_x = super::%s::%s(%s)%s; %sap_x }" % (
+        base[1], name, given(v["%s::%s" % (base[1], name)], args), "" if sure else ".into_iter().next().unwrap()",
+        "".join("let _ = ap_x.%s(%s); " % (c[0], given(c[1:], steps[c[0]])) for c in v["then"]))
+
+
+def lent(text, tree):
+    """A freshly made value as an argument."""
+    mode, base = tree
+    if mode == "own":
+        return text
+    if base[0] == "str" and base[1] == "str":
+        return "(%s).as_str()" % text
+    return "&%s%s%s" % ("mut " if mode == "mut" else "", text, "[..]" if base[0] == "slice" else "")
 
 
 def string_literal(v):
@@ -233,45 +495,64 @@ def value(v, tree, top=True):
         return float_literal(v)
     if base[0] == "str":
         return "String::from(%s)" % string_literal(v) if top or base[1] == "String" else string_literal(v)
+    if base[0] in RICH:
+        return value_rich(v, base)
     items = ", ".join(value(x, base[1], False) for x in v)
     return "[%s]" % items if base[0] == "array" else "vec![%s]" % items
 
 
-def viewable(t):
+def views_of(types):
+    """The clause view of the file's own types: a struct by its fields, anything else only by how it is shown."""
+    out = ""
+    for name, d in types.items():
+        if d["fields"] is not None:
+            rows = ", ".join('("%s", %s)' % (f, "self.%s.ap_view()" % f if viewable(k, types) else 'ApV::X(String::from("\\"..\\""))') for f, k in d["fields"])
+            body = "ApV::M(vec![%s])" % rows
+        elif d["variants"]:
+            body = "ApV::X(String::from(match self { %s }))" % ", ".join('super::%s::%s => "\\"%s\\""' % (name, v, v) for v in d["variants"])
+        else:
+            body = 'ApV::X(String::from("\\"%s\\""))' % name
+        out += "    impl ApView for super::%s { fn ap_view(&self) -> ApV { %s } }\n" % (name, body)
+    return out
+
+
+def viewable(t, types=()):
     """Whether a value of this (result) type has a clause view."""
     t = t.strip()
+    if t in types:
+        return True
     m = re.match(r"^&\s*(?:'\w+\s*)?(?:mut\b\s*)?(.*)$", t, re.S)
     if m:
-        return viewable(m.group(1))
+        return viewable(m.group(1), types)
     if t in INTS or t in ("bool", "f64", "f32", "char", "str", "String"):
         return True
     m = re.match(r"^(?:Vec|Box)\s*<(.*)>$", t, re.S)
     if m:
-        return viewable(m.group(1))
+        return viewable(m.group(1), types)
     m = re.match(r"^\[(.*?)(?:;[^;\]]*)?\]$", t, re.S)
     if m:
-        return viewable(m.group(1))
+        return viewable(m.group(1), types)
     if t.startswith("(") and t.endswith(")") and t != "()":
         parts = split_top(t[1:-1])
-        return 2 <= len(parts) <= 4 and all(viewable(p) for p in parts)
+        return 2 <= len(parts) <= 4 and all(viewable(p, types) for p in parts)
     return False
 
 
-def result_tree(text):
+def result_tree(text, types=()):
     """("unit",), ("val",), ("opaque",), ("option", inner) or ("result", inner, error type text)."""
     t = (text or "()").strip()
     if t == "()":
         return ("unit",)
     m = re.match(r"^(?:std::option::)?Option\s*<(.*)>$", t, re.S)
     if m:
-        return ("option", result_tree(m.group(1)))
+        return ("option", result_tree(m.group(1), types))
     m = re.match(r"^(?:std::result::)?Result\s*<(.*)>$", t, re.S)
     if m:
         parts = split_top(m.group(1))
         if len(parts) == 2:
-            return ("result", result_tree(parts[0]), re.sub(r"\s+", "", parts[1]))
+            return ("result", result_tree(parts[0], types), re.sub(r"\s+", "", parts[1]))
         return ("opaque",)
-    return ("val",) if viewable(t) else ("opaque",)
+    return ("val",) if viewable(t, types) else ("opaque",)
 
 
 def readable(tree):
@@ -298,7 +579,7 @@ HELPERS = r"""
     use std::io::Write;
 
     #[derive(Clone, Debug)]
-    pub enum ApV { I(i128), B(bool), F(f64), S(String), L(Vec<ApV>), N }
+    pub enum ApV { I(i128), B(bool), F(f64), S(String), L(Vec<ApV>), M(Vec<(&'static str, ApV)>), X(String), N }
     pub struct ApNo;
     pub enum ApR { Val(ApV), Unit, Opaque, Absent, Failed(String) }
     type ApT = Result<ApV, ApNo>;
@@ -324,6 +605,13 @@ HELPERS = r"""
         fn ap_view(&self) -> ApV { ApV::L(vec![self.0.ap_view(), self.1.ap_view(), self.2.ap_view()]) } }
     impl<A: ApView, B: ApView, C: ApView, D: ApView> ApView for (A, B, C, D) {
         fn ap_view(&self) -> ApV { ApV::L(vec![self.0.ap_view(), self.1.ap_view(), self.2.ap_view(), self.3.ap_view()]) } }
+    impl<T: ApView> ApView for Option<T> { fn ap_view(&self) -> ApV { match self { Some(x) => x.ap_view(), None => ApV::X(String::from("null")) } } }
+    impl<K: ApView, V: ApView> ApView for std::collections::HashMap<K, V> { fn ap_view(&self) -> ApV { ap_pairs(self.iter()) } }
+    impl<K: ApView, V: ApView> ApView for std::collections::BTreeMap<K, V> { fn ap_view(&self) -> ApV { ap_pairs(self.iter()) } }
+    fn ap_pairs<'a, K: ApView + 'a, V: ApView + 'a>(it: impl Iterator<Item = (&'a K, &'a V)>) -> ApV {
+        ApV::X(ap_show(&ApV::L(it.map(|(k, v)| ApV::L(vec![k.ap_view(), v.ap_view()])).collect()))) }
+    fn ap_field(v: &ApV, name: &str) -> ApT {
+        match v { ApV::M(x) => x.iter().find(|(k, _)| *k == name).map(|(_, v)| v.clone()).ok_or(ApNo), _ => Err(ApNo) } }
     pub fn ap_view<T: ApView + ?Sized>(x: &T) -> ApV { x.ap_view() }
 
     fn ap_b(x: &ApV) -> Result<bool, ApNo> { match x { ApV::B(b) => Ok(*b), _ => Err(ApNo) } }
@@ -353,7 +641,13 @@ HELPERS = r"""
     fn ap_le(a: &ApV, b: &ApV) -> Result<bool, ApNo> { Ok(matches!(ap_cmp(a, b)?, Some(Ordering::Less) | Some(Ordering::Equal))) }
     fn ap_eq(a: &ApV, b: &ApV) -> Result<bool, ApNo> {
         match (a, b) {
-            (ApV::N, _) | (_, ApV::N) => Err(ApNo),
+            (ApV::N | ApV::X(_), _) | (_, ApV::N | ApV::X(_)) => Err(ApNo),
+            (ApV::M(x), ApV::M(y)) => {
+                if x.len() != y.len() { return Err(ApNo); }
+                for k in 0..x.len() { if x[k].0 != y[k].0 { return Err(ApNo); } if !ap_eq(&x[k].1, &y[k].1)? { return Ok(false); } }
+                Ok(true)
+            }
+            (ApV::M(_), _) | (_, ApV::M(_)) => Err(ApNo),
             (ApV::I(_) | ApV::F(_), ApV::I(_) | ApV::F(_)) => Ok(ap_cmp(a, b)? == Some(Ordering::Equal)),
             (ApV::B(x), ApV::B(y)) => Ok(x == y),
             (ApV::S(x), ApV::S(y)) => Ok(x == y),
@@ -460,6 +754,8 @@ HELPERS = r"""
             ApV::F(x) => format!("{:?}", x),
             ApV::S(x) => ap_json(x),
             ApV::L(x) => format!("[{}]", x.iter().map(ap_show).collect::<Vec<String>>().join(", ")),
+            ApV::M(x) => format!("{{{}}}", x.iter().map(|(k, v)| format!("\"{}\": {}", k, ap_show(v))).collect::<Vec<String>>().join(", ")),
+            ApV::X(x) => x.clone(),
             ApV::N => String::from("a value the clauses cannot read"),
         }
     }
@@ -614,6 +910,77 @@ HELPERS = r"""
 """
 
 
+NAMED = ("function_item", "struct_item", "enum_item", "union_item", "type_item", "const_item", "static_item", "trait_item", "mod_item", "macro_definition")
+PLAIN = r"(?:no_std|doc\s*=\s*.*|(?:doc|allow|warn|deny|forbid)\s*\([^\]]*\))"
+INNER = re.compile(r"#!\[\s*(?:%s|cfg_attr\s*\(.*,\s*%s\s*\))\s*\]\s*$" % (PLAIN, PLAIN), re.S)
+COMMENTS = ("line_comment", "block_comment")
+
+
+def needed(text, name):
+    """The file with the function, everything it can reach by name and the imports; the rest is blanked out, every line kept.
+    A name in a kept item keeps every item of that name. An `impl` stays when it is about a kept type or trait, or when
+    a kept item mentions one of its methods. What is left out and was needed after all makes the compiler refuse the rest:
+    nothing in Rust runs before the function is called, and no item changes what another one means."""
+    from .. import front_ts
+    F, tx = front_ts.F, front_ts.tx
+    raw = text.encode()
+    root = front_ts.parser("rust").parse(raw).root_node
+    if root.has_error:
+        raise Unreadable("the file could not be read")
+    parts, begin = [], None         # [start, end, type, names, words]
+    for n in root.children:
+        if n.type == "attribute_item":
+            begin = n.start_byte if begin is None else begin
+            continue
+        if n.type in COMMENTS:
+            continue
+        start, begin = n.start_byte if begin is None else begin, None
+        words, heads = set(), set()
+        todo = [n]
+        while todo:
+            x = todo.pop()
+            if x.type in ("identifier", "type_identifier", "field_identifier", "shorthand_field_identifier"):
+                words.add(tx(x))
+            elif x.type == "token_tree" or x.type == "string_literal":      # a macro's arguments, and names inside a format string
+                words.update(re.findall(r"[A-Za-z_]\w*", tx(x)))
+            todo += x.children
+        words.update(w for a in raw[start:n.start_byte].decode().split("\n") for w in re.findall(r"[A-Za-z_]\w*", a))
+        if n.type == "impl_item":
+            for f in ("type", "trait"):
+                heads.update(re.findall(r"[A-Za-z_]\w*", tx(F(n, f))) if F(n, f) is not None else [])
+            body = F(n, "body")
+            names = {tx(F(m, "name")) for m in (body.children if body is not None else []) if F(m, "name") is not None}
+        elif n.type == "use_declaration":       # the names it gives: the last ones of its paths
+            names = set(re.findall(r"[A-Za-z_]\w*(?!\w|\s*::)", tx(n))) | set(re.findall(r"(\w+)\s*::\s*\{\s*self\b", tx(n))) - {"use", "pub", "self", "as", "crate", "super"}
+        else:
+            names = {tx(F(n, "name"))} if n.type in NAMED and F(n, "name") is not None else set()
+        parts.append((start, n.end_byte, n.type, names, words, heads))
+    own = {x for p in parts if p[2] in NAMED for x in p[3]}
+    keep, seen, more = set(), set(re.split(r"\.|::", name)), True
+    while more:
+        more = False
+        for i, (_, _, kind, names, words, heads) in enumerate(parts):
+            if i in keep or kind not in NAMED + ("impl_item", "use_declaration") or not (names & seen or heads & own & seen):
+                continue
+            keep.add(i)
+            seen |= words
+            more = True
+    out = bytearray(re.sub(rb"[^\n]", b" ", raw))
+    for i, (a, b, kind, names, words, _) in enumerate(parts):
+        # lints, documentation and `no_std` change no result; what else is written there is kept, and judged by `refuse`
+        stays = i in keep or kind == "inner_attribute_item" and not INNER.match(raw[a:b].decode())
+        if kind == "use_declaration" and not stays:     # a trait of the standard library is used without its name
+            said = raw[a:b].decode()
+            stays = "*" in said or bool(re.match(r"(?:#\[[^\]]*\]\s*)*use\s+(?:std|core|alloc)\b", said)) and not any(re.search(r, said) for r in Rust.refuse)
+        if stays:
+            out[a:b] = raw[a:b]
+    return out.decode()
+
+
+def spelled(name):
+    return "ap_me" if name == "self" else name
+
+
 class Rust(Language):
     name = "rust"
     proof_elsewhere = True
@@ -633,6 +1000,11 @@ class Rust(Language):
         r"\bfn\s+main\s*\(",
         r"\b(?:fn|mod|struct|enum|trait|type|const|static|union|use)\s+(?:ap_\w*|Ap[A-Z]\w*)\b",
     )
+
+    cuts, refuse_part = True, refuse
+
+    def alone(self, text, name, strict=True):
+        return needed(text, name)
 
     # --- reading the source ------------------------------------------------------------
     def functions(self, text):
@@ -668,7 +1040,21 @@ class Rust(Language):
             if why:                             # refused by the core: no values can be made for it
                 f["params"] = [(why, None)] + [(p, None) for p, _ in params]
             out.append(f)
+        types = declared(text)
+        for n, owner, m in methods(root):
+            me = {"self": owner, "mut self": owner, "&self": "&" + owner, "&mut self": "&mut " + owner}
+            params = [("self", me.get(m["self"]))] if m["self"] else []
+            params += [(p, None if t is None or p == "result" or re.match(r"old_|ap_|r#", p) else re.sub(r"\bSelf\b", owner, t)) for p, t in m["params"]]
+            f = {"line": front_ts.line(n), "params": [(m["why"], None)] + [(p, None) for p, _ in params] if m["why"] else params,
+                 "ret": re.sub(r"\bSelf\b", owner, m["ret"]) if m["ret"] else None, "call": "%s::%s" % (owner, m["name"])}
+            out += [dict(f, name=owner + sep + m["name"]) for sep in (".", "::")]      # as the two readers of the report name it
+        for f in out:
+            trees = [None if t is None or parse_type(t) else rich(t, types) for _, t in f["params"]]
+            f["kinds"] = ["rs:" + json.dumps(t) if t else None for t in trees]
         return out
+
+    def make(self, kind, rng, pool):
+        return invent(json.loads(kind[3:]), rng, pool) if kind.startswith("rs:") else langtest_make(kind, rng, pool)
 
     def kind(self, type_text_):
         return kind_of(parse_type(type_text_))
@@ -702,7 +1088,7 @@ class Rust(Language):
             if n.id == "result":
                 return "result.clone()"
             if n.id in params:
-                return "%s.clone()" % (self.old_name(n.id) if old else n.id)
+                return "%s.clone()" % (self.old_name(spelled(n.id)) if old else spelled(n.id))
             raise Unreadable("the name %s" % n.id)
         if isinstance(n, ast.BoolOp):
             return "ApV::B(%s)" % (" && " if isinstance(n.op, ast.And) else " || ").join(cond(v) for v in n.values)
@@ -733,6 +1119,8 @@ class Rust(Language):
                 else:
                     raise Unreadable("the comparison %s" % type(op).__name__)
             return "ApV::B(%s)" % " && ".join(parts)
+        if isinstance(n, ast.Attribute):
+            return 'ap_field(&%s, "%s")?' % (go(n.value), n.attr)
         if isinstance(n, ast.Subscript) and not isinstance(n.slice, ast.Slice):
             return "ap_at(&%s, &%s)?" % (go(n.value), go(n.slice))
         if isinstance(n, ast.IfExp):
@@ -784,8 +1172,11 @@ class Rust(Language):
     # --- the harness -------------------------------------------------------------------
     def harness(self, source, fn, cases, kinds, requires, ensures):
         names = [p for p, _ in fn["params"]]
-        trees = [parse_type(t) for _, t in fn["params"]]
-        ret = result_tree(fn.get("ret"))
+        types = declared(source)
+        trees = [parse_type(t) or rich(t, types) for _, t in fn["params"]]
+        if not all(trees):          # only from a type that was cut away
+            raise Unreadable("the type of a parameter is not in the part of the file that is run")
+        ret = result_tree(fn.get("ret"), types)
         bare = lambda c: re.sub(r'"(?:[^"\\]|\\.)*"', '""', c)
         about = [j for j, c in enumerate(ensures) if re.search(r"\bresult\.clone\(\)", bare(c))]
         if about and not readable(ret):
@@ -796,7 +1187,7 @@ class Rust(Language):
             cases[i] = [shape(v, t) for v, t in zip(case, trees)]
         args = ["ap_a%d" % i for i in range(len(names))]
         tuple_type = "(%s)" % "".join("%s, " % store(t) for t in trees)
-        views = lambda prefix, pad: "".join("%slet %s%s = ap_view(&%s);\n" % (pad, prefix, p, a) for p, a in zip(names, args))
+        views = lambda prefix, pad: "".join("%slet %s%s = ap_view(&%s);\n" % (pad, prefix, spelled(p), a) for p, a in zip(names, args))
         checks = "".join(
             "        match ap_e%s { Some(true) => ap_held[%d] = 1, Some(false) => if ap_bad < 0 { ap_bad = %d }, None => {} }\n"
             % (c[len("ap_t"):], j, j) for j, c in enumerate(ensures))
@@ -805,7 +1196,9 @@ class Rust(Language):
             "    // one case: 0 the requires clauses do not hold, 1 the function returned and no clause failed,\n"
             "    // 2 the function declined the input, 3 it failed. Every step is logged before the next one.\n"
             "    fn ap_one(ap_i: usize, ap_say: &mut dyn FnMut(&str)) -> u8 {\n"
-            "        let (" + "".join("mut %s, " % a for a in args) + "): " + tuple_type + " = ap_case(ap_i);\n"
+            "        let (" + "".join("mut %s, " % a for a in args) + "): " + tuple_type + " = " + (
+                "match std::panic::catch_unwind(|| ap_case(ap_i)) { Ok(ap_x) => ap_x, Err(_) => {\n"
+                "            ap_say(&format!(\"#{} []\\nS\\n\", ap_i)); return 0; } }" if '"made"' in str(kinds) else "ap_case(ap_i)") + ";\n"
             "        ap_say(&format!(\"#{} {}\\n\", ap_i, ap_show(&ApV::L(vec![" + ", ".join("ap_view(&%s)" % a for a in args) + "]))));\n"
             "        {\n" + views("", "            ") +
             "            if !(" + (" && ".join(requires) or "true") + ") { ap_say(\"S\\n\"); return 0; }\n"
@@ -815,7 +1208,7 @@ class Rust(Language):
             "        AP_PANIC.with(|ap_p| *ap_p.borrow_mut() = None);\n"
             "        ap_say(\"F\\n\");\n"
             "        let ap_got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {\n"
-            "            let ap_r = super::" + fn["name"] + "(" + ", ".join(passed(t, a) for t, a in zip(trees, args)) + ");\n"
+            "            let ap_r = super::" + fn.get("call", fn["name"]) + "(" + ", ".join(passed(t, a, i) for i, (t, a) in enumerate(zip(trees, args))) + ");\n"
             "            " + taken("ap_r", ret) + "\n"
             "        }));\n"
             "        let ap_r = match ap_got {\n"
@@ -868,7 +1261,7 @@ class Rust(Language):
                   "    const AP_LINES: u32 = %d;\n    const AP_SECONDS: u64 = %d;\n    const AP_STACK: usize = %d;\n"
                   % (len(cases), WANTED, n, source.count("\n") + 1, SECONDS, STACK_MB << 20))
         return ("%s\n\n#[allow(warnings)]\nmod ap_harness {\n%s%s%s%s%s}\n\nfn main() { ap_harness::ap_main() }\n"
-                % (source, consts, HELPERS, one, pick, "".join(chunks)))
+                % (source, consts, HELPERS + views_of(types), one, pick, "".join(chunks)))
 
     def command(self, path, work):
         from ..backends import find_tool

@@ -145,7 +145,7 @@ class RustTested(unittest.TestCase):
             "longest_wrong": "counterexample_confirmed", "first_word": "counterexample_confirmed",
             "padded": "counterexample_confirmed", "narrow": "counterexample_confirmed", "parse": "counterexample_confirmed",
             "depth": "counterexample_confirmed", "add": "counterexample_confirmed",
-            "none": "unsupported", "generic": "unsupported", "optional": "unsupported"})
+            "none": "unsupported", "generic": "unsupported", "optional": "tested_no_violation"})
 
     def test_what_tracing_does_not_analyse_is_tested_and_says_so(self):
         for name in ("reverse", "longest", "sort_it", "sum3", "root", "save", "find"):
@@ -209,15 +209,18 @@ class RustTested(unittest.TestCase):
 
     def test_uncallable_functions_are_not_run(self):
         self.assertIn("type or lifetime parameter", self.got["generic"]["reason"])
-        self.assertIn("no values can be made for the type of x", self.got["optional"]["reason"])
+        got = functions("fn call(x: &dyn Fn(i32) -> i32) -> i32 { x(1) }\n")
+        self.assertIn("no values can be made for the type of x", got["call"]["reason"])
 
     def test_nothing_that_reaches_outside_is_run(self):
         got = functions("use std::fs;\n// ensures: result >= 0\nfn size(p: &str) -> usize { fs::read(p).map(|b| b.len()).unwrap_or(0) }\n")
         self.assertEqual(got["size"]["status"], "unsupported")
         self.assertIn("not run on generated inputs", got["size"]["reason"])
         self.assertIn("std::fs", got["size"]["reason"])
-        got = functions("static mut N: usize = 0;\n// ensures: result >= 0\nfn next(p: &str) -> usize { p.len() }\n")
+        got = functions("static mut N: usize = 0;\n// ensures: result >= 0\nfn next(p: &str) -> usize { unsafe { N += p.len(); N } }\n"
+                        "// ensures: result >= 0\nfn apart(p: &str) -> usize { p.len() }\n")
         self.assertIn("not run on generated inputs", got["next"]["reason"])
+        self.assertEqual(got["apart"]["status"], "tested_no_violation")
 
     def test_given_input_is_run(self):
         spec = project.source_specs(FILE, "rust")["padded"]

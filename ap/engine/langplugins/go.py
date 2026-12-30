@@ -29,7 +29,9 @@ import sys
 from .. import langtest
 from ..langtest import Unreadable
 
-ALLOWED = ("sort", "strings", "math", "strconv", "unicode", "errors", "fmt")
+# Packages that only compute.
+ALLOWED = ("sort", "strings", "math", "strconv", "unicode", "errors", "fmt", "cmp", "bytes", "slices", "maps", "math/bits", "math/cmplx", "unicode/utf8", "unicode/utf16", "path", "html",
+           "container/list", "container/heap", "container/ring", "encoding/hex", "hash/crc32", "hash/adler32", "hash/fnv")
 KEYWORDS = {"break", "default", "func", "interface", "select", "case", "defer", "go", "map", "struct", "chan", "else",
             "goto", "package", "switch", "const", "fallthrough", "if", "range", "type", "continue", "for", "import",
             "return", "var", "result"}
@@ -168,7 +170,13 @@ def needed(text, name):
         for n in names:
             if n != "_":
                 by.setdefault(n, []).append(len(parts) - 1)
-    if len(by.get(name, [])) != 1:
+    base, _, method = name.rpartition(".")
+    if base:
+        roots = [j for j in by.get("." + base, []) if re.match(r"func\s*\([^)]*\)\s*%s\b" % re.escape(method), quiet[parts[j][0]:parts[j][1]])]
+        roots = roots if len(roots) == 1 and len(by.get(base, [])) == 1 else []
+    else:
+        roots = by.get(name, []) if len(by.get(name, [])) == 1 else []
+    if not roots:
         raise ValueError("%s is not declared once" % name)
 
     def reach(words):
@@ -185,7 +193,7 @@ def needed(text, name):
     # and what changes a variable of another package
     outer = re.compile(r"(?<![\w.])(?:%s)\s*\.\s*\w+[^\n;=(]*(?:[-+*/%%&|^]|<<|>>|&\^)?=(?!=)|&\s*(?:%s)\s*\." % (("|".join(n for _, n, _ in specs) or "$^",) * 2))
     away = {k for k, r in first.items() if any(outer.search(quiet[parts[j][0]:parts[j][1]]) for j in {k} | {j for w in r for j in by[w] + by.get("." + w, [])})}
-    keep, todo = set(), [by[name][0]] + sorted(away)
+    keep, todo = set(), roots + [j for j in by.get(base, []) if base] + sorted(away)
     while todo:
         j = todo.pop()
         if j in keep:
@@ -201,6 +209,88 @@ def needed(text, name):
     words = {m.group(1) for j in keep for m in re.finditer(r"(?<![\w.])([A-Za-z_]\w*)\s*\.", quiet[parts[j][0]:parts[j][1]])}
     lines = ["%s%s" % (alias + " " if alias else "", json.dumps(path)) for alias, n, path in specs if n in words and alias != "_"]
     return "".join(out[:stop]) + ("; import (%s)" % "; ".join(lines) if lines else "") + "".join(out[stop:])
+
+
+PLATFORM = re.compile(r"_(?:%s)\.go$|_test\.go$" % "|".join((
+    "aix android darwin dragonfly freebsd illumos ios js linux netbsd openbsd plan9 solaris wasip1 windows zos 386 amd64 arm arm64 loong64 mips mips64 mips64le mipsle ppc64 "
+    "ppc64le riscv64 s390x wasm").split()))
+
+
+def neighbours(text, path):
+    """[(name, text)] of the other files of the package. A file for one platform or under a build condition is left out:
+    a name it declares stays unknown, and what uses it is not run."""
+    where, own = os.path.dirname(os.path.abspath(str(path))), os.path.basename(str(path))
+    try:
+        rows = sorted(f for f in os.listdir(where) if f.endswith(".go") and f != own)
+        package = text[slice(*header(text)[0])]
+    except (OSError, ValueError):
+        return []
+    out = []
+    for f in rows[:200]:
+        if PLATFORM.search(f):
+            continue
+        try:
+            with open(os.path.join(where, f), encoding="utf-8") as fh:
+                body = fh.read(400001)
+            if len(body) <= 400000 and body[slice(*header(body)[0])] == package and not re.search(
+                    r"^//(?:go:(?:build|embed|linkname|wasm)|export|[ \t]*\+build)\b", body, re.M):
+                out.append((f, body))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+    return out
+
+
+def imports(text):
+    """({name in the file: (alias or None, path)}, where the imports end)."""
+    (_, i), _ = header(text)
+    out = {}
+    while True:
+        i = SPACE.match(text, i).end()
+        m = IMPORT.match(text, i)
+        if not m:
+            return out, i
+        i = SPACE.match(text, m.end()).end()
+        group = text[i:i + 1] == "("
+        i += group
+        while True:
+            i = SPACE.match(text, i).end()
+            if group and text[i:i + 1] == ")":
+                i += 1
+                break
+            s = IMPORT_SPEC.match(text, i)
+            path, i = s.group(2) if s.group(2) is not None else s.group(3), s.end()
+            last = [x for x in path.split("/") if not re.fullmatch(r"v\d+", x)] or [path]
+            name = s.group(1) or last[-1]
+            if name in (".", "_"):
+                raise ValueError("an import without a name")
+            out[name] = (s.group(1), path)
+            if not group:
+                break
+
+
+def package(text, path):
+    """The file with the declarations of the other files of its package after it; every line of the file keeps its number.
+    The file alone when the files cannot be put together: two of them use one import name for two packages."""
+    if not path:
+        return text
+    try:
+        known, _ = imports(text)
+        (_, stop), _ = header(text)
+        more, bodies = {}, []
+        for _, body in neighbours(text, path):
+            theirs, end = imports(body)
+            for name, (alias, target) in theirs.items():
+                if known.get(name, more.get(name, (alias, target)))[1] != target:
+                    return text
+                if name not in known:
+                    more[name] = (alias, target)
+            bodies.append(body[end:])
+    except (ValueError, AttributeError):
+        return text
+    if not bodies:
+        return text
+    lines = "; ".join("%s%s" % (alias + " " if alias else "", json.dumps(target)) for alias, target in more.values())
+    return text[:stop] + ("; import (%s)" % lines if lines else "") + text[stop:].rstrip("\n") + "\n\n" + "\n\n".join(bodies)
 
 
 def closing(text, at):
@@ -248,6 +338,25 @@ def fields(text):
     return out + [(w if IDENT.fullmatch(w) else None, None) for w in waiting]
 
 
+def instance(generic):
+    """{type parameter: a type it can stand for}, or None: int where numbers are allowed, and lists and maps of that."""
+    out, left = {}, dict(fields(generic[1:-1]))
+    if None in left or None in left.values():
+        return None
+    for name, asks in left.items():
+        if not re.match(r"~?(?:\[\]|map\[)", asks):
+            if not re.fullmatch(r"any|comparable|(?:cmp|constraints)\.(?:Ordered|Integer|Signed)|(?:~?\w+\s*\|\s*)*~?int(?:\s*\|\s*~?\w+)*", asks):
+                return None
+            out[name] = "int"
+    for name, asks in left.items():
+        if name not in out:
+            t = re.sub(r"\w+", lambda m: out.get(m.group(0), m.group(0)), asks.lstrip("~"))
+            if set(IDENT.findall(t)) - {"int", "map"}:
+                return None
+            out[name] = "".join(t.split())
+    return {n: out[n] for n in left}
+
+
 class Printed(str):
     """A printed clause that remembers the clause it came from."""
     clause = None
@@ -264,18 +373,17 @@ class Go(langtest.Language):
     needs = ("go",)
     file = "unit.go"
     int_range = (-(2 ** 31), 2 ** 31 - 1)        # int32 parameters take every generated value
-    KINDS = {"int": "int", "int64": "int", "int32": "int", "bool": "bool", "string": "str", "float64": "float"}
+    KINDS = {"int": "int", "int64": "int", "int32": "int", "rune": "int", "int8": "int", "int16": "int", "uint8": "int", "byte": "int", "uint16": "int", "uint32": "int",
+             "uint64": "int", "uint": "int", "bool": "bool", "string": "str", "float64": "float"}
     CANON = {"int": "int64", "bool": "bool", "str": "string", "float": "float64"}
     # Nothing that reaches outside the function is run on generated inputs. These give the
     # reason in words for the common cases; `gate` below reads the import declarations exactly.
     refuse = (
         r"\bap_\w+",
         r"^[ \t]*func\s+main\s*\(",
-        r'^[ \t]*(?:import\s+)?(?:(?!return\b)[\w.]+[ \t]+)?"(?!(?:%s)")[^"\n]*"[ \t]*(?://.*)?$' % "|".join(ALLOWED),
-        r"^[ \t]*(?:import\s+)?(?:(?!return\b)[\w.]+[ \t]+)?`[^`\n]*`[ \t]*(?://.*)?$",
         r"^[ \t]*import\s*\(.*\S", r"^[ \t]*import\b.*;",
         r"\bos\.", r"\bexec\.", r'"net(?:/[\w/]+)?"', r"\bnet\.", r"\bhttp\.", r"\bunsafe\b", r"\bsyscall\b",
-        r"\btime\.", r"\brand\.", r"\bruntime\.", r"\bio\.", r"\bioutil\.", r"\breflect\.", r"//go:",
+        r"\btime\.", r"\brand\.", r"\bruntime\.", r"\bio\.", r"\bioutil\.", r"\breflect\.", r"//go:(?!(?:build|generate|noinline|inline|nosplit|norace|noescape|fix)\b)",
         r"^[ \t]*go\s+\S", r"[;{}]\s*go\s+(?:func\b|\w+\s*[.(])",
         # a file that gives its own meaning to a name the harness relies on
         r"^(?:func|type|var|const)\s+(?:len|make|panic|recover|append|any|error|nil|true|false|"
@@ -346,16 +454,34 @@ class Go(langtest.Language):
             results = [t for _, t in fields(result[1:-1])] if result.startswith("(") and closing(
                 result, 0) == len(result) else ([" ".join(result.split())] if result else [])
             shape, ret = self.shape(results)
+            spread = bool(params and (params[-1][1] or "").startswith("..."))
+            if spread:
+                params[-1] = (params[-1][0], "[]" + params[-1][1][3:].strip())
             if receiver is not None:
                 # a method is not called by its plain name: it has no values for its receiver
                 recv = receiver[0] if receiver else (None, None)
                 base = re.sub(r"[^\w]", "", (recv[1] or "").split("[")[0]) or "receiver"
                 name = "%s.%s" % (base, name)
-                params = [(recv[0] if recv[0] and recv[0] != "_" else "receiver", None)] + [(p, None) for p, _ in params]
+                # Any value of a named number, text or list is one a program can have. The fields of a struct can depend on each other,
+                # and values that no program makes would only give false alarms.
+                known = self.tree(recv[1] or "", types, 0) if recv[1] and "[" not in recv[1] else None
+                known = known[1] if known and known[0] == "pointer" else known
+                if known and known[0] != "struct":
+                    params = [(recv[0] if recv[0] and recv[0] != "_" else "receiver", recv[1])] + params
+                else:
+                    params = [(recv[0] if recv[0] and recv[0] != "_" else "receiver", None)] + [(p, None) for p, _ in params]
             elif generic is not None:
-                params = [("type parameters %s" % generic, None)] + [(p, None) for p, _ in params]
+                chosen = instance(generic)
+                if chosen:
+                    put = lambda t: t and re.sub(r"(?<![\w.])(?:%s)\b" % "|".join(chosen), lambda m: chosen[m.group(0)], t)
+                    params, results = [(p, put(t)) for p, t in params], [put(t) for t in results]
+                    shape, ret = self.shape(results)
+                else:
+                    params = [("type parameters %s" % generic, None)] + [(p, None) for p, _ in params]
             out.append({"name": name, "line": line, "params": params, "ret": ret, "kinds": [self.composite(t, types) for _, t in params],
-                        "go": {"results": results, "shape": shape}})
+                        "go": {"results": results, "shape": shape,
+                        "call": "ap_a0.%s" % name.split(".")[-1] if receiver is not None else name + ("[%s]" % ", ".join(chosen.values()) if generic is not None and chosen else ""),
+                        "method": receiver is not None, "spread": spread}, "said": "It was run with the type parameters %s and no others" % ", ".join("%s = %s" % x for x in chosen.items()) if generic is not None and chosen else None})
         return out
 
     # Values that only the function sees: structs, maps and lists of them, and integers of other sizes. A clause can ask for
@@ -403,7 +529,7 @@ class Go(langtest.Language):
             return ["map", k, v, t] if k and v and k[0] in ("plain", "int") else None
         if t.startswith("*"):
             inner = self.tree(t[1:], types, depth + 1)
-            return ["pointer", inner, t] if inner and inner[0] == "struct" else None
+            return ["pointer", inner, t] if inner and inner[0] != "pointer" else None
         if not types.get(t):
             return None
         under = types[t]
@@ -456,7 +582,7 @@ class Go(langtest.Language):
         if tree[0] == "map":
             return "%s{%s}" % (tree[3], ", ".join("%s: %s" % (self.written(k, tree[1]), self.written(x, tree[2])) for k, x in v.items()))
         if tree[0] == "pointer":
-            return "&" + self.written(v, tree[1])
+            return ("&%s" if tree[1][0] == "struct" else "ap_ptr(%s)") % self.written(v, tree[1])
         return "%s{%s}" % (tree[2], ", ".join("%s: %s" % (n, self.written(v[n], x)) for n, x in tree[1]))
 
     def shape(self, results):
@@ -606,8 +732,13 @@ class Go(langtest.Language):
 
     def to_canon(self, e, t, kind, depth=0):
         """Go code for the clause's view of the Go value `e` of type `t`: always a fresh value."""
+        if kind.startswith("go:"):          # a named number, text or truth value is seen as what it is
+            tree = json.loads(kind[3:])[1]
+            if tree[0] == "int":
+                return ("ap_u64(uint64(%s))" if tree[1] == -64 else "int64(%s)") % e
+            return "%s(%s)" % (self.CANON[tree[1]], e) if tree[0] == "plain" else e
         if kind == "int":
-            return "int64(%s)" % e
+            return ("ap_u64(uint64(%s))" if "".join(t.split()) in ("uint", "uint64") else "int64(%s)") % e
         if not kind.startswith("list:"):
             return e
         inner, v = "".join(t.split())[2:], "ap_v%d" % depth
@@ -644,6 +775,13 @@ func ap_map[T, U any](xs []T, f func(T) U) []U {
 		out[i] = f(x)
 	}
 	return out
+}
+func ap_ptr[T any](v T) *T { return &v }
+func ap_u64(v uint64) int64 {
+	if v > 9223372036854775807 {
+		panic(ap_wrapped)
+	}
+	return int64(v)
 }
 func ap_eq[T any](a, b T) bool { return ap_reflect.DeepEqual(a, b) }
 func ap_all(lo, hi int64, f func(int64) bool) bool {
@@ -798,14 +936,23 @@ func ap_show(v any) string {
         imports = ' import (ap_json "encoding/json"; ap_fmt "fmt"; ap_os "os"; ap_reflect "reflect"; ap_runtime "runtime")'
         text = source[:start] + "main;" + imports + source[end:]
         params, types = [p for p, _ in fn["params"]], [t for _, t in fn["params"]]
+        for case in cases:          # to the numbers of the type, in the case itself: it is what a failure shows
+            for i, (k, t) in enumerate(zip(kinds, types)):
+                bits = self.SIZES.get("".join(t.split()).replace("[]", "")) if not k.startswith("go:") else None
+                if bits and bits not in (63, 31):
+                    low, high = (0, 2 ** min(-bits, 63) - 1) if bits < 0 else (-2 ** bits, 2 ** bits - 1)
+                    clip = lambda v: [clip(x) for x in v] if isinstance(v, list) else max(low, min(high, abs(v) if bits < 0 and v > -2 ** 31 else v))
+                    case[i] = clip(case[i])
         shape, n = fn["go"]["shape"] or "void", len(params)        # a result that no clause asks about is dropped
         rtype = fn["ret"] if shape in ("value", "value_error") else "struct{}"
         row = "type ap_row struct {%s}\n" % "".join(" P%d %s;" % (i, self.canon(k)) for i, k in enumerate(kinds))
         table = "var ap_cases = []ap_row{\n%s}\n" % "".join(
             "\t{%s},\n" % ", ".join(self.literal(v, k) for v, k in zip(case, kinds)) for case in cases)
         fresh = ["()" if k.startswith("go:") else "" for k in kinds]
-        entry = "".join("\t%s := ap_c.P%d%s\n\t%s := ap_c.P%d%s\n\t_, _ = %s, %s\n" % (
-            p, i, fresh[i], self.old_name(p), i, fresh[i], p, self.old_name(p)) for i, p in enumerate(params))
+        first = ["ap_c.P%d%s" % (i, fresh[i]) for i in range(n)]
+        first = [self.to_canon(e, "", k) if k.startswith("go:") else e for e, k in zip(first, kinds)]
+        entry = "".join("\t%s := %s\n\t%s := %s\n\t_, _ = %s, %s\n" % (
+            p, first[i], self.old_name(p), first[i], p, self.old_name(p)) for i, p in enumerate(params))
         needs = ("func ap_requires(ap_c ap_row) (ap_ok bool) {\n"
                  "\tdefer func() {\n\t\tif recover() != nil {\n\t\t\tap_ok = false\n\t\t}\n\t}()\n"
                  "%s\treturn %s\n}\n" % (entry, " && ".join(requires) or "true"))
@@ -813,15 +960,15 @@ func ap_show(v any) string {
         actual = ", ".join("ap_a%d" % i for i in range(n))
         invoke = {"void": "\t%s(%s)\n", "value": "\tap_res = %s(%s)\n",
                   "value_error": "\tvar ap_err error\n\tap_res, ap_err = %s(%s)\n\tif ap_err != nil {\n\t\tap_state = 1\n\t}\n",
-                  "error": "\tif ap_err := %s(%s); ap_err != nil {\n\t\tap_state = 1\n\t}\n"}[shape] % (fn["name"], actual)
+                  "error": "\tif ap_err := %s(%s); ap_err != nil {\n\t\tap_state = 1\n\t}\n"}[shape] % (fn["go"]["call"], ", ".join("ap_a%d" % i for i in range(fn["go"]["method"], n)) + ("..." if fn["go"]["spread"] else ""))
         # ap_state: 0 the function returned, 1 it declined the input, 2 the Go runtime stopped it
         call = ("func ap_call(%s) (ap_res %s, ap_state int, ap_msg string) {\n"
                 "\tdefer func() {\n\t\tif ap_p := recover(); ap_p != nil {\n"
                 "\t\t\tif ap_e, ap_is := ap_p.(ap_runtime.Error); ap_is {\n"
                 "\t\t\t\tap_state, ap_msg = 2, \"panic: \"+ap_e.Error()\n\t\t\t} else {\n\t\t\t\tap_state = 1\n\t\t\t}\n"
                 "\t\t}\n\t}()\n%s\treturn\n}\n" % (formal, rtype, invoke))
-        after = "".join("\t%s := ap_c.P%d%s\n\t%s := %s\n\t_, _ = %s, %s\n" % (
-            self.old_name(p), i, fresh[i], p, self.to_canon("ap_a%d" % i, types[i], kinds[i]), p, self.old_name(p))
+        after = "".join("\t%s := %s\n\t%s := %s\n\t_, _ = %s, %s\n" % (
+            self.old_name(p), first[i], p, self.to_canon("ap_a%d" % i, types[i], kinds[i]), p, self.old_name(p))
             for i, p in enumerate(params))
         if shape in ("value", "value_error"):
             after += "\tresult := %s\n\t_ = result\n\tap_out = ap_show(result)\n" % self.to_canon(

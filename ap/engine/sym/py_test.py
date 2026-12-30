@@ -118,6 +118,12 @@ def make(t, rng, pool, depth=0):
         return datetime.timedelta(days=rng.randint(-40, 400), seconds=rng.choice((0, 0, 1, 3600, 86399)))
     if isinstance(t, type) and issubclass(t, enum.Enum) and len(t):
         return rng.choice(list(t))
+    if typing.is_typeddict(t) and depth < 4:
+        hints = typing.get_type_hints(t)
+        return {k: make(h, rng, pool, depth + 1) for k, h in hints.items() if k in t.__required_keys__ or rng.random() < 0.5}
+    if isinstance(t, type) and issubclass(t, tuple) and hasattr(t, "_fields") and t.__module__ == "anyproof_unit" and depth < 4:
+        hints = typing.get_type_hints(t)
+        return t(*[make(hints[f], rng, pool, depth + 1) for f in t._fields])
     if isinstance(t, type) and t.__module__ == "anyproof_unit" and depth < 4:
         return build(t, rng, pool, depth)
     if origin in (list, set, frozenset) or t in (list, set):
@@ -337,11 +343,23 @@ class Clause:
 
 
 def show(v):
+    if hasattr(type(v), "_fields"):        # a named tuple would be written as a list
+        return state(v)
     try:
         json.dumps(v)
         return v
     except (TypeError, ValueError):
-        return repr(v)
+        return state(v)
+
+
+def state(v, depth=0):
+    """An object of a class without a written __repr__ as its class and attributes; its address tells nobody anything."""
+    if type(v).__repr__ is object.__repr__ and depth < 3 and hasattr(v, "__dict__"):
+        return "<%s: %s>" % (type(v).__name__, ", ".join("%s=%s" % (k, state(x, depth + 1)) for k, x in vars(v).items())) if vars(v) else "<%s>" % type(v).__name__
+    if type(v) in (list, tuple) and depth < 3:
+        inner = ", ".join(state(x, depth + 1) for x in v)
+        return "[%s]" % inner if type(v) is list else "(%s%s)" % (inner, "," if len(v) == 1 else "")
+    return repr(v)
 
 
 def exact(hint, value):

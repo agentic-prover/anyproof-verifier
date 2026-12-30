@@ -336,5 +336,34 @@ class Replay(unittest.TestCase):
         self.assertEqual(got["rem"], "counterexample_confirmed")
 
 
+
+class EverydayForms(unittest.TestCase):
+    """Names of types under any alias, records, and AttributeError handlers: run on generated inputs, never proved by this."""
+    HEAD = ("import typing as t\nimport collections.abc as cabc\nfrom typing import NamedTuple, TypedDict\n\n"
+            "class Box:\n    kind: t.ClassVar[str] = 'box'\n    def __init__(self, w: int, h: int) -> None:\n        self.w = w\n        self.h = h\n"
+            "    def ratio(self) -> float:\n        return self.w / self.h\n\n"
+            "class P(NamedTuple):\n    x: int\n    y: int = 0\n    def part(self) -> float:\n        return self.x / self.y\n\n"
+            "class Row(TypedDict, total=False):\n    n: int\n\n"
+            "class Bad(NamedTuple):\n    x: int = open('f')\n\n")
+
+    def ask(self, name, body="", spec=None):
+        from ap.engine import testing
+        return testing.python(self.HEAD + body, name, spec)
+
+    def test_a_failing_object_is_shown_by_its_state(self):
+        self.assertRegex(self.ask("Box.ratio")["failure"]["inputs"]["self"], r"^<Box: w=-?\d+, h=0>$")
+        self.assertRegex(self.ask("P.part")["failure"]["inputs"]["self"], r"^P\(x=-?\d+, y=0\)$")
+
+    def test_records_and_aliases(self):
+        self.assertIn("KeyError", self.ask("f", "def f(r: Row) -> int:\n    return r['n']\n")["failure"]["outcome"])
+        self.assertIn("IndexError", self.ask("f", "def f(xs: t.Sequence[int]) -> int:\n    return xs[0]\n")["failure"]["outcome"])
+        got = self.ask("f", "def f(xs: cabc.Iterable[int], p: t.Optional[P]) -> int:\n    try:\n        return p.x\n    except AttributeError:\n        return 7\n", {"ensures": ["p is None or result == p.x"]})
+        self.assertEqual((got["ran"], got["failure"]), (200, None), got)
+
+    def test_a_record_that_does_more_is_not_run(self):
+        self.assertIn("not run on generated inputs", self.ask("f", "def f(b: Bad) -> int:\n    return b.x\n").get("skipped") or "")
+        self.assertTrue(self.ask("f", "import os\ndef f(n: int) -> int:\n    return os.getpid()\n").get("skipped"))
+
+
 if __name__ == "__main__":
     unittest.main()
