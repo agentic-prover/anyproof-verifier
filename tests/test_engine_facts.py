@@ -43,6 +43,17 @@ class Refused(unittest.TestCase):
                      "struct p { int a; };\nint f(int c) { struct p x = {1}; x.a = c; return x.a; }", "int f(int c) { if (c > 3) abort(); return c; }"):
             self.assertIsNone(why(text), text)
 
+    def test_ultimate_and_a_negative_constant_divided(self):
+        for e in ("-6 / d", "-6 % d", "(-6) / d", "~5 / d", "(c, -6) / d", "K / d", "(1 - 7) / d", "(c * 0 - 6) / d", "(c - c - 6) / d", "-6L / d", "(long)-6 / d", "-6 / 3 / d", "2 * -3 / d",
+                  "(-2147483647 - 1) / (1 + c)", "(c == c) * -1 / d", "(~(c - c)) / d", "-6 / (3 + c)", "(c & 0 - 6) / d", "-1.5 / d", "-6 / *p", "(-c - 0x0 - 6) % d"):
+            self.assertTrue(ultimate.constant_dividend("enum { K = -6 }; int f(int c, int d) { return %s; }" % e), e)
+        for e in ("c / d", "-c / d", "6 / d", "c - 6 / 2", "-6 / 3", "-6 / -3", "-7 % (2)", "(c - 6) / d", "(c + d) / d", "(c - a[3]) / d", "a[0] / d", "g(-6) / d", "p->n / d", "(c * 3 + 1) / d", "(long)c / d", "x7 / d", "c * 100 / 7"):
+            self.assertFalse(ultimate.constant_dividend("enum { K = -6 }; int f(int c, int d) { return %s; }" % e), e)
+
+    def test_cbmc_and_characters_beyond_16_bits(self):
+        for text, bad in ((r'u"\U0001f600"', True), ('u"\U0001f600"', True), (r'u"a" "\U0001f600"', True), (r'"\U0001f600"', False), (r'L"\U0001f600"', False), (r'u"\u00e9"', False), (r'menu"\U0001f600"', False)):
+            self.assertEqual(cbmc_project.octal(text), bad, text)
+
     def test_cbmc_and_octal_characters(self):
         for text, bad in ((r'"\1012"', True), (r'"\0012"', True), (r'"\\\1012"', True), (r"'\1012'", True), (r'"x\"\1012"', True), (r'"\101" "2"', False), (r'"\\1012"', False),
                           (r"'\101'", False), (r'"\1018"', False), (r'/* "\1012" */ 1', False), (r'"a\012b"', False)):

@@ -946,7 +946,7 @@ def headline(f):
     closed a loop or a recursion with an invariant."""
     st = f["status"]
     if st == "tool_proved" and not (f.get("backend") or {}).get("terminates") \
-            or st == "paths_proved" and (f.get("universal") or {}).get("loops_with_invariants"):
+            or st == "paths_proved" and any((f.get("universal") or {}).get(k) for k in ("loops_with_invariants", "partial_callees")):
         return WORDS[st] + ", for calls that return (that it always returns is not proved)"
     if st == "tested_no_violation" and (f.get("universal") or f).get("no_contract"):
         return "TESTED only, no crash on generated inputs (no contract, not a proof)"

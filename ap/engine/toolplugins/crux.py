@@ -153,7 +153,7 @@ class Crux(backends.Backend):
             return {"status": "inconclusive", "reason": "Crux found no violation for %s, but the file has %s"
                     % (scope, "; ".join(why))[:700]}
         cut = ("some path was cut off there" if counts["Incomplete"] else "no path reached that limit")
-        return {"status": "bounded_no_violation", "bound": bound, "complete": not counts["Incomplete"], "within": backends.within(bound),
+        return {"status": "bounded_no_violation", "bound": bound, "complete": not counts["Incomplete"], "within": backends.within(bound - 1),
                 "translated_contract": {"requires": req, "ensures": ens},
                 "reason": "Crux found no violation of the contract as translated to C, no signed overflow, bad shift, "
                           "division by zero or memory error for %s, with each loop and recursion followed for at most %d "

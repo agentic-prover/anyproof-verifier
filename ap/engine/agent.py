@@ -76,7 +76,7 @@ def compact(report, limit=40):
         if f.get("universal"):
             u = f["universal"]
             row["traced_execution"] = {k: u[k] for k in ("status", "reason", "failures", "feedback", "paths",
-                                                         "loops_with_invariants", "if_added", "weak_contract") if u.get(k)}
+                                                         "loops_with_invariants", "partial_callees", "if_added", "weak_contract") if u.get(k)}
         props = []
         for p in f.get("properties", []):
             item = {k: p[k] for k in ("id", "status", "claim", "inputs", "outcome", "evidence", "reason") if

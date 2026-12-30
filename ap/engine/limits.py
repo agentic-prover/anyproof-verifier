@@ -76,7 +76,7 @@ def bounded(res, text, lang, name, spec, timeout_ms=4000, sizes=SIZES):
     from . import universal
     total = seconds()
     if lang != "python" or not total or res.get("status") not in ("bounded_no_violation", "inconclusive") \
-            or res.get("unchecked_clauses") or res.get("feedback") or res.get("loops_with_invariants") \
+            or res.get("unchecked_clauses") or res.get("feedback") or res.get("loops_with_invariants") or res.get("partial_callees") \
             or not hasattr(signal, "SIGALRM") or threading.current_thread() is not threading.main_thread():
         return res
     try:
@@ -101,7 +101,7 @@ def bounded(res, text, lang, name, spec, timeout_ms=4000, sizes=SIZES):
             return {}
 
     def proved(got):
-        return got.get("status") == "paths_proved" and not got.get("unchecked_clauses") and not got.get("loops_with_invariants")
+        return got.get("status") == "paths_proved" and not got.get("unchecked_clauses") and not got.get("loops_with_invariants") and not got.get("partial_callees")
 
     try:
         for numbers in ([False] if sized else []) + ([True] if whole else []):

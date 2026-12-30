@@ -4020,6 +4020,8 @@ def callees_proved(report, text, lang, max_paths, timeout_ms):
                 # of that helper, also where its own check ran out of time
                 report.setdefault("callee_proofs", {})[g] = {k: v for k, v in sub.items() if k != "callee_proofs"}
                 report["callee_proofs"].update(sub.get("callee_proofs") or {})
+                if sub.get("loops_with_invariants") or sub.get("partial_callees"):      # proved for calls that return: no more can be said of the caller
+                    report.setdefault("partial_callees", []).append(g)
                 continue
             why = ("it can raise %s on purpose" % ", ".join(sub["raises_explicitly"]) if sub.get("raises_explicitly")
                    else "its own result is: %s" % sub.get("status"))

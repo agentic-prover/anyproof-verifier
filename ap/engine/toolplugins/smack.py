@@ -228,7 +228,7 @@ class Smack(backends.Backend):
             return {"status": "inconclusive", "reason": ("SMACK found no violation of the contract and no signed overflow for "
                     "%s with loops followed %d times, but it does not check or see everything in this file: it has %s"
                     % (scope, unroll, "; ".join(why).replace("CPAchecker", "SMACK")))[:600]}
-        return {"status": "bounded_no_violation", "bound": unroll, "within": "loops and recursion up to %d rounds" % unroll, "translated_contract": {"requires": req, "ensures": ens},
+        return {"status": "bounded_no_violation", "bound": unroll, "within": backends.within(unroll), "translated_contract": {"requires": req, "ensures": ens},
                 "reason": "SMACK found no violation of the contract, translated to C, and no signed overflow for %s, with loops "
                           "and recursion followed %d times; this is not a proof" % (scope, unroll)}
 

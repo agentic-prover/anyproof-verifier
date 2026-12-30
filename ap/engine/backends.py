@@ -80,12 +80,13 @@ CLAIM = "%sno overflow, division by zero, invalid shift or invalid memory access
 LIMIT = re.compile(r"at most \d+|up to \d+|has 1 to \d+ elements|^arguments are non-null$|^the fields of objects hold any values")
 
 
-def within(rounds, assumed=()):
+def within(unwind, assumed=()):
     """The limits inside which a bounded run covered everything, in words; None when it also rests on something that is not
-    a limit on sizes (or on null), which is then no bounded proof."""
+    a limit on sizes (or on null), which is then no bounded proof. `unwind` is the number given to the tool. A `while` loop unwound
+    N times is followed to its end for at most N - 1 rounds, since the last copy only tests the condition: N - 1 is what is said."""
     if any(not LIMIT.search(a) for a in assumed):
         return None
-    return "; ".join((["loops and recursion up to %d rounds" % rounds] if rounds else []) + list(assumed))
+    return "; ".join((["loops and recursion up to %d rounds" % (unwind - 1)] if unwind else []) + list(assumed))
 
 
 def named(res):

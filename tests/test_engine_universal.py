@@ -455,6 +455,17 @@ class Loops(unittest.TestCase):
         weak = universal.check(LOOPS, "python", "twice_wrong_inv", specs["twice_wrong_inv"])
         self.assertTrue(any("not kept" in f["problem"] for f in weak["feedback"]))
 
+    def test_a_caller_says_no_more_than_the_called_function(self):
+        """A loop closed by an invariant is proved for calls that return; so is every function that relies on it."""
+        text = ("# requires: n >= 0\n# ensures: result == n\ndef g(n: int) -> int:\n    i = 0\n    # invariant: 0 <= i and i <= n\n    while i != n:\n        i = i + 1\n    return i\n\n\n"
+                "# requires: n >= 0\n# ensures: result == n\ndef f(n: int) -> int:\n    return g(n)\n\n\n# requires: n >= 0\n# ensures: result == n + 1\ndef h(n: int) -> int:\n    return f(n) + 1\n\n\n"
+                "# ensures: result == n\ndef p(n: int) -> int:\n    return n\n\n\n# ensures: result == n\ndef q(n: int) -> int:\n    return p(n)\n")
+        specs = project.source_specs(text, "python")
+        for name, open_end in (("g", True), ("f", True), ("h", True), ("p", False), ("q", False)):
+            got = universal.check(text, "python", name, specs[name])
+            self.assertEqual(got["status"], "paths_proved", name)
+            self.assertEqual("calls that return" in project.headline({"status": got["status"], "universal": got}), open_end, name)
+
     def test_a_loop_proof_survives_direct_testing(self):
         """Wrong invariants and wrong postconditions are common here: none may be proved."""
         rng, tally, proved = random.Random(23), {}, 0

@@ -185,6 +185,49 @@ def misread(own, source, words):
     return "a function whose code it did not see (%s)" % ", ".join(left[:4]) if left else None
 
 
+NUMBER = r"(?:0[xX][0-9a-fA-F]+|\d+)[uUlL]*"
+
+
+def constant_dividend(code):
+    """Can the left side of a `/` or `%` be a negative constant while its right side is no literal? Ultimate gets such a division wrong when it
+    leaves no rest: `-6 / d` is not -2 for d = 3. It simplifies first, so `c * 0 - 6` counts as a constant too. True when in doubt."""
+    named = set(re.findall(r"[A-Za-z_]\w*", " ".join(re.findall(r"\benum\b[^{};()]*\{([^}]*)\}", code))))
+    for m in re.finditer(r"[/%](?!=)", code):
+        if re.match(r"\s*(?:-\s*)?%s\b|\s*\(\s*(?:-\s*)?%s\s*\)" % (NUMBER, NUMBER), code[m.end():]):
+            continue                                        # by a literal: read as a compiler does
+        left = code[:m.start()].rstrip()
+        word = re.search(r"[A-Za-z_]\w*$", left)
+        if word and not re.search(r"(?<![\w.])[\d.]\w*$", left):
+            if word[0] in named | KEYWORDS:
+                return True
+            continue                                        # a variable, perhaps times something
+        if left.endswith("]"):
+            continue                                        # an element
+        number = re.search(r"(?<![\w.])%s$" % NUMBER, left)
+        if number:
+            before = left[:number.start()].rstrip()
+            if re.search(r"[-~*/%)]$", before):             # a sign, a product or a cast in front of it
+                return True
+            continue                                        # a positive number
+        if not left.endswith(")"):
+            return True
+        depth, i = 0, len(left)
+        while i and (depth or i == len(left)):
+            i -= 1
+            depth += {")": 1, "(": -1}.get(left[i], 0)
+        group = left[i + 1:-1]
+        call = re.search(r"([A-Za-z_]\w*)\s*$", left[:i])
+        if call and call[1] not in KEYWORDS:
+            continue                                        # what a function returned
+        names = [w for w in re.findall(r"(?<![\w.])[A-Za-z_]\w*", group) if w not in KEYWORDS]
+        digits = re.findall(r"(?<![\w.])\d\w*", group)
+        if not names or set(names) & named or re.search(r"[^\w\s()+*\-\[\].>]|(?<!-)>|\d\.|\.\d", group):
+            return True
+        if digits and (len(set(names)) != len(names) or any(re.fullmatch(r"0[xX]?0*[uUlL]*", x) for x in digits)):
+            return True                                     # x - x - 6 or x * 0 - 6
+    return False
+
+
 class Ultimate(backends.Backend):
     name, langs, method, adapter = "ultimate", ("c",), backends.DEDUCTIVE, True
     trust = ("Ultimate Automizer's translation of C (LP64 data model) to Boogie, its trace-abstraction proof and "
@@ -409,7 +452,8 @@ class Ultimate(backends.Backend):
             if len(self.returned) > 200:
                 self.returned.clear()
             self.returned[key] = self.values(runs["reached"]["path"], f)[0]
-        return self.judge(runs, f, spec, req, ens, origin, seconds, words, backends.FramaC.strings(text, func), misread(own, source, words))
+        return self.judge(runs, f, spec, req, ens, origin, seconds, words, backends.FramaC.strings(text, func), misread(own, source, words) or (
+            "a division whose left side may be a negative constant" if constant_dividend("\n".join([own] + ["(%s)" % c for c in req + ens])) else None))
 
     def judge(self, runs, f, spec, req, ens, origin, seconds, words, strings=False, odd=None):
         scope = "inputs that meet the requires clauses" if req else "unconstrained inputs"

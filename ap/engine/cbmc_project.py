@@ -419,11 +419,13 @@ LONG_OCTAL = re.compile(r"(?<!\\)(?:\\\\)*\\[0-7]{3}[0-7]")
 
 def octal(text):
     """Is there a character written as three octal digits with another octal digit behind it? In C "\\1012" is an A and a 2; CBMC (6.11)
-    takes all four digits for one character. `text` is a file before or after the preprocessor."""
-    return any(LONG_OCTAL.search(x) for x in LITERAL.findall(text.replace("\\\n", "")) if x)
+    takes all four digits for one character. A character beyond 16 bits in a text u"..." is two elements in C and one in CBMC. `text` is a file before or after the preprocessor."""
+    said = [x for x in LITERAL.findall(text.replace("\\\n", "")) if x]
+    return any(LONG_OCTAL.search(x) for x in said) or bool(re.search(r"(?<!\w)u[\"']", text)) and any(
+        re.search(r"\\U|[\U00010000-\U0010ffff]", x) for x in said)
 
 
-OCTAL = "CBMC found nothing wrong, but it reads an octal character with a further digit behind it differently from a compiler, and the code has one"
+OCTAL = "CBMC found nothing wrong, but it reads an octal character with a further digit behind it, and a character beyond 16 bits in a text u\"...\", differently from a compiler, and the code has one"
 
 
 def words_of(text, func):
@@ -621,6 +623,6 @@ def check(path, func, spec, options=None):
         return out("tool_proved", "CBMC checked every input in the compiled project code, and every loop ends within %d rounds" % unwind,
                    bound=unwind, trust=backends.CBMC_TRUST, claim=backends.CLAIM % ("the contract, translated to C, and " if spec.get("ensures") else ""))
     return out("bounded_no_violation", "CBMC found no violation%s in the compiled project code, %s, given that %s; "
-               "this is not a proof" % (" of the contract" if spec.get("ensures") else "", "with loops followed for %d rounds only" % unwind if cut
+               "this is not a proof" % (" of the contract" if spec.get("ensures") else "", "with loops followed for %d rounds only" % (unwind - 1) if cut
                                        else "and every loop ends within %d rounds" % unwind, scope or "memory does not run out"), bound=unwind, assumed=assumed,
                within=backends.within(unwind, assumed))

@@ -1561,7 +1561,7 @@ def bounded(session, name, r, more=()):
     r["within"] = None if r.get("made") else backends.within(r["bound"], said)
     r["reason"] = "Kani found no %s in the function compiled in its crate, %s%s; this is not a proof" % (
         "violation of the contract, panic, overflow or invalid access" if spec.get("ensures") else "panic, overflow or invalid access",
-        "with loops followed for %d rounds only" % r["bound"] if r.get("cut") else "and every loop ends within %d rounds" % r["bound"],
+        "with loops followed for %d rounds only" % (r["bound"] - 1) if r.get("cut") else "and every loop ends within %d rounds" % r["bound"],
         ", given that " + "; ".join(said) if said else "")
     return r
 

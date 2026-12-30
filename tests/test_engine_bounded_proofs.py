@@ -112,7 +112,7 @@ class Limits(unittest.TestCase):
     """The word proof is used for a bounded run only when the tool covered everything inside limits that are named."""
 
     def test_only_sizes_are_limits(self):
-        self.assertEqual("loops and recursion up to 8 rounds", backends.within(8))
+        self.assertEqual("loops and recursion up to 7 rounds", backends.within(8))        # a `while` unwound 8 times ends within 7 rounds
         self.assertIn("at most 4", backends.within(8, ["arrays have at most 4 elements"]))
         for other in ("variables outside functions have their first values", "the class B starts without an error, although it calls x"):
             self.assertIsNone(backends.within(8, ["arrays have at most 4 elements", other]))
@@ -326,7 +326,7 @@ int half_bad(int a) { return a / 2; }
         self.assertIn("at most 1 deep", got["walk"]["reason"])
         for f in ("late", "far"):
             self.assertEqual(got[f]["status"], "bounded_no_violation", got[f])       # never a proof: rounds were left out
-            self.assertIn("2 rounds only", got[f]["reason"])
+            self.assertIn("1 rounds only", got[f]["reason"])
 
     def test_what_was_assumed_is_said(self):
         with tempfile.TemporaryDirectory() as d:

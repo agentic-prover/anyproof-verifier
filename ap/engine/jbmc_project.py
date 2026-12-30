@@ -512,7 +512,7 @@ class Check(Real):
         for c in sorted(run.starts):
             if run.mine_name(c):
                 bounds.append("the class %s starts without an error, although it calls %s, whose code was not there" % (c, run.starts[c]))
-        about = {"bound": unwind, "assumed": bounds, "notes": notes, "bounds": "loops up to %d rounds, arrays and texts up to %d elements, non-null inputs" % (unwind, size)}
+        about = {"bound": unwind, "assumed": bounds, "notes": notes, "bounds": "loops up to %d rounds, arrays and texts up to %d elements, non-null inputs" % (unwind - 1, size)}
         failures, refuted = [], None
         for ident, what, line, how in leads[:4]:
             values = None if h.b.anything else self.trace(h, size, unwind, ident, how)
@@ -573,7 +573,7 @@ class Check(Real):
         if any(op == 83 for m in run.methods().values() if m and m.code and run.mine(m) for _, op, _ in m.ops()):
             bounds.append("no object of a wrong type is stored into an array, which JBMC does not notice")
         return dict(about, status="bounded_no_violation", reason="JBMC found no violation%s in the compiled project classes within its bounds, %s%s; this is not a proof" % (
-            " of the contract, translated to Java," if self.spec.get("ensures") else "", "with loops followed for %d rounds only" % unwind if got["cut"] else
+            " of the contract, translated to Java," if self.spec.get("ensures") else "", "with loops followed for %d rounds only" % (unwind - 1) if got["cut"] else
             "and every loop ends within %d rounds" % unwind, ", given that " + "; ".join(bounds) if bounds else ""),
                     within=None if leads or backends.within(unwind, bounds) is None else about["bounds"])
 
