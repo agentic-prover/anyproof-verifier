@@ -93,6 +93,11 @@ def outer(code):
     return "".join(out), bool(re.search(r"\bstatic\b", "".join(inner)))
 
 
+WIDE = re.compile(r"\blong\b|64|\b(?!u?int(?:8|16|32)_t\b)\w+_t\b|\b(?:typedef|auto|typeof|__typeof__)\b")
+# a minus sign that is no subtraction and stands before no number: after an operator, a bracket that opens, a word of the language, or what may be a cast
+NEGATION = re.compile(r"(?:(?:^|[^\w)\]\s.\-])\s*|\b(?:return|case|else|do)\b\s*|\(\s*[A-Za-z_][\w\s]*\)\s*|-\s+)-(?!-)(?!\s*\d)|-\s+-|--\s*-")
+
+
 def blockers(text):
     """Reasons why a clean CPAchecker result on this file is not a proof of the real function."""
     code = plain(text)
@@ -108,6 +113,8 @@ def blockers(text):
     if re.search(r"[/%](?!=?\s*[1-9]\d*(?![\w.]))", code):
         why.append("a division or remainder whose divisor is not a positive literal (CPAchecker checks neither "
                    "division by zero nor INT_MIN / -1)")
+    if WIDE.search(code) and NEGATION.search(code):
+        why.append("the negation of a value that may have 64 bits (CPAchecker does not check that it fits)")
     if re.search(r"<<|>>", code):
         why.append("a shift (CPAchecker does not check the shift amount)")
     if re.search(r"\b(float|double)\b|\d\.\d|\b\d+\.|(?<![\w.])\.\d", code):

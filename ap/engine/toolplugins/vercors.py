@@ -7,7 +7,7 @@ checked by VerCors, never assumed. Clause terms are VerCors's integers, which ar
 that truncate; the contract's floor division is printed with those.
 
 C. VerCors is run with `--check-integer-bounds --target x86_64-linux-gnu`: signed operations are checked to stay in
-range, unsigned ones wrap, conversions are those of C, and a conversion to a signed type that could lose the value
+range (but not a negation, which is sent as `0 - x`, and not a remainder, which needs a positive constant divisor), unsigned ones wrap, conversions are those of C, and a conversion to a signed type that could lose the value
 is refused by VerCors itself. Only the function and the functions it calls are sent, without any comment of the
 file, because VerCors believes an annotation such as `//@ assume false;`. A function that is called needs a contract
 written in the file and is proved in the same run.
@@ -457,17 +457,20 @@ class VerCors(backends.Backend):
                     cond = "" if cond is None else cond.text.decode()
                     size = verifast.measure(cond[1:-1] if x.type == "while_statement" else cond)
                     loops.append((x.start_byte - n.start_byte, inv or ["true"], size))
+            minus = [x for x in walk(n) if x.type == "unary_expression" and x.child_by_field_name("operator").text == b"-"
+                     and x.child_by_field_name("argument").type != "number_literal"]
+            minus = [p for x in minus for p in ((x.start_byte - n.start_byte, "(0 "), (x.end_byte - n.start_byte, ")"))]
             start = n.child_by_field_name("body").start_byte - n.start_byte + 1
             entry = " ".join("%s ap_old_%s = %s;" % (translate.C.ctype(t).replace("_Bool", "bool"), p, p)
                              for p, t in g["params"] if p in target.olds)
-            parts.append((name, n.text, clauses, loops, start, entry))
+            parts.append((name, n.text, clauses, loops, start, entry, minus))
 
         def program(terminates, false=None):
             out = ["#include <stdbool.h>"] + [x for x in includes if x != "#include <stdbool.h>"]
-            for name, source, (req, ens), loops, start, entry in parts:
+            for name, source, (req, ens), loops, start, entry, minus in parts:
                 puts = [(at, "/*@ %s %s @*/ " % (" ".join("loop_invariant %s;" % c for c in inv),
                                                 "decreases %s;" % size if size and terminates else ""))
-                        for at, inv, size in loops] + [(start, " " + entry + " ")]
+                        for at, inv, size in loops] + [(start, " " + entry + " ")] + minus
                 for at, what in sorted(puts, reverse=True):
                     source = source[:at] + what.encode() + source[at:]
                 out += ["/*@ requires %s; @*/" % c for c in req]
@@ -475,7 +478,7 @@ class VerCors(backends.Backend):
                 out += ["/*@ decreases; @*/"] if terminates else []
                 out.append(source.decode())
             return "\n".join(out) + "\n"
-        req, ens = next(c for name, _, c, _, _, _ in parts if name == func)
+        req, ens = next(c for name, _, c, _, _, _, _ in parts if name == func)
         return program, funcs[func], req, ens, [x for x in reach if x != func]
 
     @staticmethod
@@ -509,6 +512,10 @@ class VerCors(backends.Backend):
                 raise No("a local variable without an initial value")
             if n.type in ("binary_expression", "unary_expression") and n.child_by_field_name("operator").text.decode() not in C_OPS:
                 raise No("the C operator %s" % n.child_by_field_name("operator").text.decode())
+            if n.type in ("binary_expression", "assignment_expression") and n.child_by_field_name("operator").text in (b"%", b"%="):
+                by = n.child_by_field_name("right")
+                if by.type != "number_literal" or not re.search("[1-9a-fA-F]", by.text.decode()):      # smallest int % -1 is not checked by VerCors
+                    raise No("a remainder by something that is not a positive constant")
             if n.type == "assignment_expression" and n.child_by_field_name("operator").text.decode() not in ("=", "+=", "-=", "*=", "/=", "%="):
                 raise No("the C operator %s" % n.child_by_field_name("operator").text.decode())
             if n.type in ("assignment_expression", "update_expression"):

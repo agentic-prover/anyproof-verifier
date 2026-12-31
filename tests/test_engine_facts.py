@@ -43,6 +43,20 @@ class Refused(unittest.TestCase):
                      "struct p { int a; };\nint f(int c) { struct p x = {1}; x.a = c; return x.a; }", "int f(int c) { if (c > 3) abort(); return c; }"):
             self.assertIsNone(why(text), text)
 
+    def test_the_smallest_value_of_a_type(self):
+        """31 December 2026: Ultimate does not check `smallest % -1`, CPAchecker does not check that the negation of a long fits."""
+        from ap.engine.toolplugins import cpachecker, ultimate
+        for e in ("a % b", "a % -1", "a % (3 - 4)", "a % 0", "a %= b", "a % (b)", "a % 0x0", "a % 3.0"):
+            self.assertTrue(ultimate.open_rest("int f(int a, int b) { return %s; }" % e), e)
+        for e in ("a % 7", "a %16u", "a % 0x10", "a %= 10L", "a / b"):
+            self.assertFalse(ultimate.open_rest("int f(int a, int b) { return %s; }" % e), e)
+        for e in ("-a", "(-a)", "b - -a", "b*-a", "(long)-a", "(long long) -a", "a ? -b : b", "- a", "-(a)", "- -a", "b, -a", "!-a", "b-- - -a"):
+            self.assertTrue(cpachecker.NEGATION.search("return %s;" % e), e)
+        for e in ("a - b", "a-b", "(a+1)-b", "a--", "--a", "x[1]-b", "-1", "- 7", "a-1", "a -b", "a -= b"):
+            self.assertFalse(cpachecker.NEGATION.search("return %s;" % e), e)
+        why = lambda t: any("negation" in w for w in cpachecker.blockers("%s f(%s a) { return -a; }\n" % (t, t)))
+        self.assertEqual([why(t) for t in ("int", "int32_t", "long", "long long", "int64_t", "ptrdiff_t")], [False, False, True, True, True, True])
+
     def test_ultimate_and_a_negative_constant_divided(self):
         for e in ("-6 / d", "-6 % d", "(-6) / d", "~5 / d", "(c, -6) / d", "K / d", "(1 - 7) / d", "(c * 0 - 6) / d", "(c - c - 6) / d", "-6L / d", "(long)-6 / d", "-6 / 3 / d", "2 * -3 / d",
                   "(-2147483647 - 1) / (1 + c)", "(c == c) * -1 / d", "(~(c - c)) / d", "-6 / (3 + c)", "(c & 0 - 6) / d", "-1.5 / d", "-6 / *p", "(-c - 0x0 - 6) % d"):

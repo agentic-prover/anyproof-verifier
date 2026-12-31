@@ -188,6 +188,11 @@ def misread(own, source, words):
 NUMBER = r"(?:0[xX][0-9a-fA-F]+|\d+)[uUlL]*"
 
 
+def open_rest(code):
+    """Is there a `%` or `%=` by something other than a positive literal? The smallest value of a type `% -1` is undefined in C, and Ultimate does not say so."""
+    return any(not re.match(r"\s*(?=[^\W0]|0[xX]?0*[1-9a-fA-F])%s(?![\w.])" % NUMBER, code[m.end():]) for m in re.finditer(r"%=?", code))
+
+
 def constant_dividend(code):
     """Can the left side of a `/` or `%` be a negative constant while its right side is no literal? Ultimate gets such a division wrong when it
     leaves no rest: `-6 / d` is not -2 for d = 3. It simplifies first, so `c * 0 - 6` counts as a constant too. True when in doubt."""
@@ -453,6 +458,7 @@ class Ultimate(backends.Backend):
                 self.returned.clear()
             self.returned[key] = self.values(runs["reached"]["path"], f)[0]
         return self.judge(runs, f, spec, req, ens, origin, seconds, words, backends.FramaC.strings(text, func), misread(own, source, words) or (
+            "a remainder by something other than a positive literal" if open_rest("\n".join([own] + ["(%s)" % c for c in req + ens])) else
             "a division whose left side may be a negative constant" if constant_dividend("\n".join([own] + ["(%s)" % c for c in req + ens])) else None))
 
     def judge(self, runs, f, spec, req, ens, origin, seconds, words, strings=False, odd=None):

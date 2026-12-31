@@ -13,6 +13,7 @@ Settled by experiment with OpenJML 21.0.30 (the probes are in tests/test_tool_op
   the clauses are over mathematical integers, as AnyProof's clause language is. (The default,
   code-math=safe, reports every possible overflow as a warning; AnyProof does not count a wrap as a
   failure by itself, only what the contract then says.) `ensures result > x` for `x + 1` is refused.
+- Every integer term of a clause is cast to `\\bigint` (`exact`): --spec-math=bigint alone does not do it.
 - Loops. A loop without an invariant is not unrolled: everything it can change is unknown after
   it, so a "no warnings" result with such a loop is still a proof, and nothing is bounded.
 - Calls. A method without a specification is assumed to change anything, return anything and
@@ -93,6 +94,14 @@ def strip(code):
     return "".join(out)
 
 
+def exact(term, kind, old=False):
+    """The term as a mathematical integer. Without the cast OpenJML computes a clause term over int variables that is compared
+    with a long as Java does, with a wrap, whatever --spec-math says: `long f(int v) { return -v; }` "proved" result == -v."""
+    if old:
+        term = r"\old(%s)" % term          # the cast goes outside: OpenJML loses the proof otherwise
+    return r"((\bigint)%s)" % term if kind == "int" else term
+
+
 class Jml:
     """Prints a clause of the contract language as a JML expression of exactly the same meaning under
     --spec-math=bigint, or raises Refuse. Kinds: "int", "bool", ("arr", element kind)."""
@@ -132,9 +141,8 @@ class Jml:
         if not -2 ** 63 <= v < 2 ** 63:
             raise Refuse("an integer literal wider than 64 bits")
         if v == -2 ** 63:
-            return "(-9223372036854775807L - 1)"
-        text = "%d%s" % (abs(v), "" if abs(v) < 2 ** 31 else "L")
-        return text if v >= 0 else "(-%s)" % text
+            return r"((\bigint)(-9223372036854775807L - 1))"
+        return r"((\bigint)%dL)" % v if v >= 0 else r"(-((\bigint)%dL))" % -v
 
     def fdiv(self, a, d):
         # floor division from JML's truncating one (checked: (0 - 7) / 2 == -3 and (0 - 7) % 2 == -1)
@@ -157,9 +165,9 @@ class Jml:
                     raise Refuse("result of a method whose result is not an integer or a bool")
                 if old:
                     raise Refuse("old(result)")
-                return r"\result", self.ret
+                return exact(r"\result", self.ret), self.ret
             if n.id in self.params:
-                return n.id, self.params[n.id]
+                return exact(n.id, self.params[n.id], old and not isinstance(self.params[n.id], tuple)), self.params[n.id]
             if self.loose and re.fullmatch(r"[A-Za-z_]\w*", n.id) and n.id not in JAVA_WORDS:
                 return n.id, "any"
             raise Refuse("the name %s" % n.id)
@@ -204,17 +212,20 @@ class Jml:
             a, ka = go(n.value)
             if not isinstance(n.value, ast.Name) or not (isinstance(ka, tuple) or ka == "any"):
                 raise Refuse("an index into something that is not an array variable")
-            return "%s[%s]" % (a, self.want(n.slice, "int", bound, old)), (ka[1] if isinstance(ka, tuple) else "any")
+            kind = ka[1] if isinstance(ka, tuple) else "any"
+            return exact("%s[%s]" % (a, self.want(n.slice, "int", bound, old)), kind, old), kind
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and not n.keywords:
             f, a = n.func.id, n.args
             if f == "len" and len(a) == 1 and isinstance(a[0], ast.Name):
                 t, k = go(a[0])
                 if not isinstance(k, tuple) and k != "any":
                     raise Refuse("len of something that is not an array")
-                return "%s.length" % t, "int"
+                return exact("%s.length" % t, "int"), "int"
             if f == "old" and len(a) == 1 and not old and not self.loose:
                 t, k = self.go(a[0], bound, True)
-                return (r"\old(%s)" % t), k
+                if isinstance(k, tuple):
+                    raise Refuse("old() of a whole array")
+                return t, k
             if f == "implies" and len(a) == 2:
                 return "(%s ==> %s)" % (self.want(a[0], "bool", bound, old), self.want(a[1], "bool", bound, old)), "bool"
             if f in ("forall", "exists") and len(a) == 4 and isinstance(a[0], ast.Name):
@@ -233,7 +244,7 @@ class Jml:
                         raise Refuse("a quantifier over something that is not an array")
                     i = self.fresh(bound)
                     inner = dict(bound)
-                    inner[g.target.id] = ("%s[%s]" % (arr, i), k[1])
+                    inner[g.target.id] = (exact("%s[%s]" % (arr, i), k[1], old), k[1])
                     inner["\0" + i] = (i, "int")
                     body = self.want(a[0].elt, "bool", inner, old)
                     return self.bind(f == "all", i, "0", "%s.length" % arr, body), "bool"

@@ -169,13 +169,22 @@ class Translation(unittest.TestCase):
         self.p = openjml.Jml({"x": "int", "b": "bool", "a": ("arr", "int")}, "int")
 
     def test_clauses(self):
-        self.assertEqual(self.p.clause("result > x"), r"((\result > x))")
+        self.assertEqual(self.p.clause("result > x"), r"((((\bigint)\result) > ((\bigint)x)))")
         self.assertEqual(self.p.clause("forall(k, 0, len(a), a[k] <= result)"),
-                         r"(\forall \bigint k; 0 <= k && k < a.length; ((a[k] <= \result)))")
-        self.assertEqual(self.p.clause("a[0] == old(a[0]) + 1"), r"((a[0] == (\old(a[0]) + 1)))")
+                         r"(\forall \bigint k; ((\bigint)0L) <= k && k < ((\bigint)a.length); ((((\bigint)a[k]) <= ((\bigint)\result))))")
+        self.assertIn(r"((\bigint)\old(a[((\bigint)0L)]))", self.p.clause("a[0] == old(a[0]) + 1"))
         self.assertIn("3000000000L", self.p.clause("x < 3000000000"))
         self.assertIn(r"\exists \bigint ap_i0", self.p.clause("any(v == x for v in a)"))
-        self.assertEqual(self.p.clause("b ==> x > 0"), "(b ==> ((x > 0)))")
+        self.assertEqual(self.p.clause("b ==> x > 0"), r"(b ==> ((((\bigint)x) > ((\bigint)0L))))")
+
+    @unittest.skipUnless(FOUND, "OpenJML is not installed")
+    def test_an_int_that_wraps_before_it_becomes_a_long(self):
+        """Until 0.9.15 these were proofs: with a long result OpenJML computed the clause in int as well."""
+        for head, body, clause in (("int v", "return -v;", "result == -v"), ("int a, int b", "return a + b;", "result == a + b"),
+                                   ("int a, int b", "long r = a * b; return r;", "result == a * b"), ("int v", "long r = v; return -r;", None)):
+            text = "class T {\n    // ensures: %s\n    static long f(%s) { %s }\n}\n" % (clause or "result == -v", head, body)
+            r = direct(text, "f")
+            (self.assertEqual if clause is None else self.assertNotEqual)((r or {}).get("status"), "tool_proved", (text, r))
 
     def test_refused(self):
         for clause in ("result == x / 2", "result == x // y", "result == x // 0", "x ^ 1 == result", "b < b",
@@ -297,7 +306,7 @@ class Probes(unittest.TestCase):
     def test_library_and_arrays(self):
         self.assertEqual(self.proposed("absBad")["inputs"], {"x": -2147483648})
         self.assertTrue(any("Math.abs" in n for n in self.proved("absOk")["notes"]))
-        self.assertIn("old(a[0])", self.proposed("bump")["what"])
+        self.assertRegex(self.proposed("bump")["what"], r"old\(a\[0\]\)|array index beyond the end")      # both happen: 2147483647 and an empty array
         self.proved("bumpOk")
         self.proved("same")
 

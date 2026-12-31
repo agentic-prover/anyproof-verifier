@@ -83,7 +83,8 @@ class Refused(unittest.TestCase):
 
     def test_c(self):
         for body in ("return x << 1;", "return x & 1;", "int y; return y;", "int *p = &x; return *p;", "return g(x);",
-                     "again: if (x > 3) goto again; return 1;", "exit(0);", "int y = 1; return y++ + y;"):
+                     "again: if (x > 3) goto again; return 1;", "exit(0);", "int y = 1; return y++ + y;", "return 7 % x;", "return x % 0;",
+                     "return x % -1;", "x %= x; return 1;"):
             self.refused("c", "int k;\nint f(int x) { %s }\n" % body)
         self.refused("c", "double f(double x) { return x; }\n")
         for macro in ("int long", "x y", "f g"):
@@ -112,6 +113,12 @@ class Vercors(unittest.TestCase):
 
     def test_c_division_is_not_floor_and_the_annotation_is_not_believed(self):
         self.open(run(C_FLOOR, "t.c"))
+
+    def test_c_negation_of_the_smallest_int(self):
+        """Until 0.9.15 a proof: VerCors itself does not ask whether -x fits, only whether 0 - x does."""
+        for body, spec, ok in (("return (long long)(-x);", ["result == -x"], False), ("return 2 * - -x;", ["result == 2 * x"], True)):
+            r = TOOL.check("long long f(int x) { %s }\n" % body, "c", "f", {"ensures": spec, "requires": ["x > 0", "x < 9"] if ok else []}, {})
+            (self.assertEqual if ok else self.assertNotEqual)(r["status"], "tool_proved", r)
 
     def test_c_global(self):
         r = TOOL.check("int k = 1;\nint f(int x) { return k; }\n", "c", "f", {"ensures": ["result == 1"]}, {})
