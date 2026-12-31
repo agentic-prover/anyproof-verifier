@@ -637,7 +637,7 @@ class Plan:
             if name in fns and name != func:
                 specs[name] = s
         edits, self.dropped = [], []
-        self.requires, self.ensures, self.columns = [], [], []
+        self.requires, self.ensures, self.columns, self.loops = [], [], [], False
         for name, node in fns.items():
             env, ret = _signature(node)
             env = {k: v[:2] if v else ("other",) for k, v in env.items()}
@@ -674,6 +674,10 @@ class Plan:
                 base = len(data[start:node.start_byte].decode("utf-8", "replace"))
                 self.line = node.start_point[0] + 1
                 self.columns = [(base + a + 1, base + b + 1) for a, b in offsets]
+            # Prusti takes the end of some loops to be unreachable for part of the inputs: with only the loop's own condition as
+            # an invariant it proves `p > 20 ==> false` for a binary search. `ensures(false)` is still refused, by the other inputs.
+            if any(x.type in ("while_expression", "loop_expression", "for_expression") for x in _walk(node)):
+                self.loops = True
             # loops: the condition and the written invariants, restated at the start of the body
             written = universal.loop_invariants(text, {"line": node.start_point[0] + 1,
                                                        "end_line": node.end_point[0] + 1}, "rust")
@@ -874,6 +878,8 @@ class Prusti(backends.Backend):
         except (Untranslatable, Refused, SyntaxError, ValueError, KeyError, AttributeError, RecursionError,
                 UnicodeError):
             return None          # never check a different claim from the one written
+        if plan.loops:
+            return {"status": "unsupported", "reason": "a proof by Prusti is not taken for code with a loop: it was seen to take the end of a loop to be unreachable for some inputs, and so to prove a false contract"}
         seconds = options.get("prusti_timeout", self.TIMEOUT)
         off = self.checks_active()
         if off:

@@ -678,7 +678,7 @@ class Java(Language):
             "        }\n"
             "        apOut.flush();\n"
             "        Runtime.getRuntime().halt(0);\n"
-            "    }\n" % (n, n, SECONDS * 1000, SECONDS, len(cases), WANTED, n, n))
+            "    }\n" % (n, n, fn.get("seconds", SECONDS) * 1000, fn.get("seconds", SECONDS), len(cases), WANTED, n, n))
         unit = "%s.java" % public if public else "ApUnit.java"
         body = ("%s\n%s\npublic final class ApMain {\n%s%s%s%s}\n"
                 % ("package %s;\n" % package if package else "", HELPERS, main, one, pick, "".join(chunks)))

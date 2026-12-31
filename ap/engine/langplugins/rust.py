@@ -1259,7 +1259,7 @@ class Rust(Language):
                 % (tuple_type, CHUNK, "".join(picks)))
         consts = ("    const AP_TOTAL: usize = %d;\n    const AP_WANTED: usize = %d;\n    const AP_CLAUSES: usize = %d;\n"
                   "    const AP_LINES: u32 = %d;\n    const AP_SECONDS: u64 = %d;\n    const AP_STACK: usize = %d;\n"
-                  % (len(cases), WANTED, n, source.count("\n") + 1, SECONDS, STACK_MB << 20))
+                  % (len(cases), WANTED, n, source.count("\n") + 1, fn.get("seconds", SECONDS), STACK_MB << 20))
         return ("%s\n\n#[allow(warnings)]\nmod ap_harness {\n%s%s%s%s%s}\n\nfn main() { ap_harness::ap_main() }\n"
                 % (source, consts, HELPERS + views_of(types), one, pick, "".join(chunks)))
 

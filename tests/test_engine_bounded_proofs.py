@@ -370,7 +370,9 @@ class HowLongTheBuffersAre(unittest.TestCase):
 
     def test_with_them_the_right_code_passes_and_the_wrong_fails(self):
         said = "// requires: len(in) >= n && len(out) >= cap"          # `in` is a word of Python
-        self.assertEqual(self.ask(said, 1)[0]["status"], "bounded_proof")
+        f = self.ask(said, 1)[0]
+        self.assertEqual(f["status"], "bounded_no_violation")
+        self.assertIn("no proof here: the list has no StringLiteral", f["reason"])
         f, text = self.ask(said, 0)
         self.assertIn(f["status"], ("potential_counterexample", "counterexample_confirmed"))
         self.assertNotIn("does not say how long", text)

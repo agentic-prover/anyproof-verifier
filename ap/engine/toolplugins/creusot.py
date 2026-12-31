@@ -370,6 +370,7 @@ def generate(text, func, spec):
 
 class Creusot(backends.Backend):
     name, langs, method, adapter = "creusot", ("rust",), backends.DEDUCTIVE, True
+    own_list = ('rust',)          # a full list of constructs of its own, see fence.py
     trust = ("Creusot's translation of Rust to Why3's Coma, its specifications of slices, Vec, integers and ranges in "
              "creusot-std, Why3's verification conditions, and the provers Alt-Ergo, Z3, CVC5, CVC4 and Colibri2 (one "
              "of them is enough for a goal), accepted without a proof certificate; the contract as translated to "

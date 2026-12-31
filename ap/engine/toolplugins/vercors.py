@@ -306,6 +306,7 @@ def walk(n):
 
 class VerCors(backends.Backend):
     name, langs, method, adapter = "vercors", ("java", "c"), backends.DEDUCTIVE, True
+    own_list = ('c', 'java')          # a full list of constructs of its own, see fence.py
     trust = ("VerCors's C and Java frontends, its translation to Viper, Silicon and Z3; for C the x86-64 Linux data model "
              "(LP64); for Java the method written out again by AnyProof with every operation checked to stay in range; "
              "the contract as translated to VerCors's annotations by AnyProof")

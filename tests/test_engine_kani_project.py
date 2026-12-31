@@ -204,8 +204,9 @@ fn removes(s: &str) -> bool { let mut v: Vec<String> = Vec::new(); for w in s.sp
         with tempfile.TemporaryDirectory() as d:
             crate(d, {"src/lib.rs": text, "src/far.rs": "pub fn five() -> u8 { 5 }\n"})
             got = {e["name"]: e for e in project.check_file(d, "src/lib.rs", backend="kani")["functions"]}
-            self.same(got, {"A::five": "tool_proved", "A::add": FAIL, "f": "tool_proved", "g": ("unsupported", "inconclusive")})
+            self.same(got, {"A::five": "bounded_no_violation", "A::add": FAIL, "f": "bounded_no_violation", "g": ("unsupported", "inconclusive")})
             self.assertEqual(got["f"]["backend"]["tool"], "kani")
+            self.assertIn("no proof here: the name far::five", got["f"]["reason"])      # code of another file is not looked through
             self.assertTrue(project.check_file(d, "src/lib.rs", backend="kani").get("reused"))
             crate(d, {"src/far.rs": "pub fn five() -> u8 { 6 }\n"})       # another file of the crate: the stored proof is not shown again
             got = {e["name"]: e for e in project.check_file(d, "src/lib.rs", backend="kani")["functions"]}

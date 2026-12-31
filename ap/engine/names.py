@@ -452,3 +452,7 @@ def set_order(text):
                 or isinstance(n, ast.Name) and n.id in ("set", "frozenset", "Set", "FrozenSet", "AbstractSet", "MutableSet")):
             return "the function uses a set (line %d), whose order can be another one in every run" % getattr(n, "lineno", 0)
     return None
+
+
+# `4294967295U`, `1LL`, `5u32` in a clause is the number itself: clauses speak about mathematical integers
+SUFFIX = re.compile(r"(?<![\w.])(?:(0[xX][0-9a-fA-F_]+|[0-9][0-9_]*)(?:[uU](?:ll|LL|[lL])?|(?:ll|LL|[lL])[uU]?)|(0[xX][0-9a-fA-F_]+|[0-9][0-9_]*)[iu](?:8|16|32|64|128|size))(?![\w.])")

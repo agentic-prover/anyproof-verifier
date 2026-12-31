@@ -34,6 +34,7 @@ def c_ops(text):
     def outside(t):
         t = re.sub(r"\b([A-Za-z_]\w*)\.(?:len\(\)|length\b(?!\s*\())", r"len(\1)", t)
         t = t.replace("!==", "!=").replace("===", "==")
+        t = names.SUFFIX.sub(lambda m: m[1] or m[2], t)
         t = re.sub(r"&&", " and ", t)
         t = re.sub(r"\|\|", " or ", t)
         t = re.sub(r"!(?!=)", " not ", t)
@@ -266,6 +267,11 @@ WIDE = {
     "rust": {"i64": 63, "isize": 63}, "ocaml": {"int": 62}, "zig": {"i64": 63, "isize": 63}, "fsharp": {"int64": 63, "long": 63},
     "clojure": {"^long": 63, "integer": 63},
 }
+# Every whole-number type of a language whose generated values are clipped to the declared type, for `near_the_limits`.
+SIGNED = lambda n: (-(2 ** (n - 1)), 2 ** (n - 1) - 1)
+TYPED = {"rust": dict([("i%d" % n, SIGNED(n)) for n in (8, 16, 32, 64)] + [("u%d" % n, (0, 2 ** n - 1)) for n in (8, 16, 32, 64)] +
+                      [("isize", SIGNED(64)), ("usize", (0, 2 ** 64 - 1))]),
+         "java": {"int": SIGNED(32), "long": SIGNED(64), "short": SIGNED(16), "byte": SIGNED(8), "Integer": SIGNED(32), "Long": SIGNED(64)}}
 LOOPS = re.compile(r"\b(?:for|foreach|while|until|loop|repeat|do|recur|goto|fold\w*|times|upto|iterate)\b")
 
 
@@ -319,9 +325,82 @@ def at_the_limits(lang, text, fn, kinds, seed, wanted=24):
     return out or None
 
 
+def numbers(text):
+    """The whole numbers written in a file, whatever their size, digits in groups and hexadecimal ones too."""
+    found = {int(x.replace("_", ""), 0) for x in re.findall(r"(?<![\w.])(?:0[xX][0-9a-fA-F_]+|[1-9][0-9_]*|0)(?=(?:[uUlL]+|[iu](?:8|16|32|64|128|size))?(?![\w.]))", text)}
+    return sorted(found)[:60] or [0]
+
+
+def stated(spec, name, lo, hi):
+    """The range that the requires clauses give a number by comparing it with written numbers. Only a hint for where to look: the harness checks every clause."""
+    def value(n):
+        try:
+            v = ast.literal_eval(n)
+            return v if type(v) is int else None
+        except ValueError:
+            return None
+    for t in (spec or {}).get("requires", []):
+        try:
+            parts = [clause_tree(native(t))]
+        except Unreadable:
+            continue
+        while parts:
+            n = parts.pop()
+            if isinstance(n, ast.BoolOp) and isinstance(n.op, ast.And):
+                parts += n.values
+            elif isinstance(n, ast.Compare):
+                row = [n.left] + n.comparators
+                for a, op, b in zip(row, n.ops, row[1:]):
+                    less, strict = isinstance(op, (ast.Lt, ast.LtE)), isinstance(op, (ast.Lt, ast.Gt))
+                    if not less and not isinstance(op, (ast.Gt, ast.GtE)):
+                        continue
+                    a, b = (a, b) if less else (b, a)       # a <= b
+                    if isinstance(b, ast.Name) and b.id == name and value(a) is not None:
+                        lo = max(lo, value(a) + strict)
+                    if isinstance(a, ast.Name) and a.id == name and value(b) is not None:
+                        hi = min(hi, value(b) - strict)
+    return lo, hi
+
+
+def near_the_limits(lang, text, fn, kinds, seed, spec=None, wanted=400):
+    """Cases with numbers around the limits of the declared types, around the numbers written in the file and around each other, or None."""
+    table = TYPED.get(lang.name)
+    if not table or any(k not in ("int", "bool", "list:int") for k in kinds) or not any("int" in k for k in kinds):
+        return None
+    ranges = []
+    for (p, t), k in zip(fn["params"], kinds):
+        words = [w for w in re.findall(r"\w+", t or "") if w in table]
+        if "int" in k and len(words) != 1:
+            return None
+        ranges.append(None if "int" not in k else table[words[0]] if k != "int" else stated(spec, p, *table[words[0]]))
+        if ranges[-1] and ranges[-1][0] > ranges[-1][1]:
+            return None
+    rng, near, out = random.Random(seed), numbers(text), []
+
+    def one(lo, hi, before):
+        base = lambda: rng.choice((rng.choice(near), rng.choice(near), 2 ** rng.randrange(0, 65), -(2 ** rng.randrange(0, 64)), 10 ** rng.randrange(0, 20), lo, hi, hi // 2, lo // 2, 0)) + rng.choice((0, 0, 0, 1, -1, 2, -2))
+        r = rng.random()
+        v = (rng.choice(before) + rng.choice((0, 0, 0, 1, -1)) if before and r < 0.2 else base() - rng.choice(before) if before and r < 0.35 else
+             rng.randint(lo, hi) if r > 0.95 else rng.randint(-20, 200) if r > 0.85 else base())
+        return v if lo <= v <= hi else rng.choice((lo, hi, min(hi, max(lo, 0)), min(hi, max(lo, 1)), rng.randint(lo, hi)))
+    for _ in range(wanted):
+        case, before = [], []
+        for k, r in zip(kinds, ranges):
+            if k == "bool":
+                case.append(rng.random() < 0.5)
+                continue
+            made = [one(*r, before) for _ in range(1 if k == "int" else rng.choice((0, 1, 1, 2, 3, 4, 8)))]
+            if k != "int" and made:
+                made = [made[0]] * len(made) if rng.random() < 0.2 else sorted(made) if rng.random() < 0.5 else made
+            before += made
+            case.append(made[0] if k == "int" else made)
+        out.append(case)
+    return out
+
+
 def test(lang, text, name, spec, wanted=200, seed=20261228, given=None):
-    """What `run_cases` finds on generated inputs; if nothing fails, a small second batch at the
-    limits of 64-bit parameters. Only a failure of the second batch changes the answer."""
+    """What `run_cases` finds on generated inputs; if nothing fails, a small second batch at the limits of 64-bit parameters and
+    a third one near the limits of the declared types. Only a failure of the later batches changes the answer."""
     got = run_cases(lang, text, name, spec, wanted, seed, given)
     died = got.pop("died", False) or got.get("big") or got.get("slow")
     if given is None and died and not got.get("failure"):       # perhaps it reserves as much memory as a number says
@@ -337,6 +416,11 @@ def test(lang, text, name, spec, wanted=200, seed=20261228, given=None):
         more = run_cases(lang, text, name, spec, wanted, seed, cases)
         if more.get("failure"):
             return dict(more, unread=got["unread"])
+    cases = near_the_limits(lang, text, fn, kinds, seed, spec)
+    if cases:
+        more = run_cases(lang, text, name, spec, wanted, seed, cases, seconds=5)
+        if more.get("failure"):
+            return dict(more, unread=got["unread"])
     return got
 
 
@@ -346,12 +430,12 @@ def kinds_of(lang, fn):
     return [(lang.kind(t) if t else None) or k for (_, t), k in zip(fn["params"], known)]
 
 
-def run_cases(lang, text, name, spec, wanted, seed, given, ends=True):
+def run_cases(lang, text, name, spec, wanted, seed, given, ends=True, seconds=None):
     """`one_run`, again without an input that used up the memory or the time (`lang.tells`: the harness says on which input it is).
     Such an input is counted: nothing is known about it."""
     left_out, big, slow = set(), 0, 0
     while True:
-        got = one_run(lang, text, name, spec, wanted, seed, given, left_out, ends)
+        got = one_run(lang, text, name, spec, wanted, seed, given, left_out, ends, seconds)
         at = got.pop("stuck", None)
         if at is None or given is not None or len(left_out) >= 3:
             break
@@ -364,7 +448,7 @@ def run_cases(lang, text, name, spec, wanted, seed, given, ends=True):
     return got
 
 
-def one_run(lang, text, name, spec, wanted, seed, given, left_out=(), ends=True):
+def one_run(lang, text, name, spec, wanted, seed, given, left_out=(), ends=True, seconds=None):
     """{"ran": n, "failure": {...} or None, "unread": [...]} or {"skipped": reason}.
     `given` is a list of cases to run in place of generated ones (a tool's counterexample to
     confirm on the real function).
@@ -434,7 +518,7 @@ def one_run(lang, text, name, spec, wanted, seed, given, left_out=(), ends=True)
         return [fit(x, kind[5:]) for x in v] if kind.startswith("list:") else v
     try:
         whole, text = text, lang.alone(text, name, False)
-        fn = dict(fn, guard=lang.guarded(whole, name))
+        fn = dict(fn, guard=lang.guarded(whole, name), **({"seconds": seconds} if seconds else {}))
     except Unreadable as e:
         return {"skipped": "not run on generated inputs: %s" % e}
     for pattern in lang.refuse_part:

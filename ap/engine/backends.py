@@ -1159,6 +1159,7 @@ def side_by_side(text, lang, report, specs, chosen, options, jobs, last=False):
                 future.set_exception(e)
                 continue
             future.set_result(got)
+            got = compared(b, text, lang, name, got, options.get("path"))
             if got is not None and got["status"] != "inconclusive" and not limited(lang, got):
                 break
         for _, future in waiting:
@@ -1201,6 +1202,21 @@ def within_limits(entry):
     return entry["status"] in ("bounded_no_violation", "bounded_proof") and b.get("status") == entry["status"] and bool(b.get("within"))
 
 
+def compared(b, text, lang, name, res, path):
+    """The answer of a tool; a proof, with limits or without, only for code on the list in fence.py. Asked for every answer when it
+    comes in, so that the next tool is still asked, which may have a full list of its own or find a failure."""
+    if lang not in ("c", "java", "rust") or not res or lang in getattr(b, "own_list", ()) or not (
+            res["status"] in ("tool_proved", "bounded_proof") or res["status"] == "bounded_no_violation" and res.get("within")):
+        return res
+    from . import fence
+    why = fence.reason(lang, text, name, path)
+    if not why:
+        return res
+    found = "proved it as it reads the function" if b.method != BOUNDED else "found nothing wrong" + (" for " + res["within"] if res.get("within") else "")
+    return {"status": "inconclusive", "searched": b.method == BOUNDED, "reason":
+            "%s %s, but that is no proof here: %s, and proofs of tools are taken only for constructs that were compared" % (b.name, found, why)}
+
+
 def _in_turn(text, lang, report, specs, tools, chosen, options):
     """The tools in their order, for every function that is open. After a proof inside limits those that come last are asked
     for a proof without them; nothing less than that replaces it."""
@@ -1208,7 +1224,7 @@ def _in_turn(text, lang, report, specs, tools, chosen, options):
         covered = bool(tools) and comes_last(tools[0][0], chosen) and within_limits(entry)
         if entry["status"] not in UNDECIDED and not covered or entry.get("engine_note"):
             continue        # a contract written for another tool is never checked without it
-        kept, bounded = state.reason(text, lang, entry["name"]), covered
+        kept, bounded, searched = state.reason(text, lang, entry["name"]), covered, None
         for b, version in tools:
             asked = _question_for(b, chosen, options, entry.get("line"))
             if kept and b.method != TESTING:
@@ -1236,6 +1252,9 @@ def _in_turn(text, lang, report, specs, tools, chosen, options):
                 why = state.unset(text, lang, entry["name"])
                 if why:
                     res = {"status": "inconclusive", "reason": "%s found nothing wrong, but %s" % (b.name, why)}
+            res = compared(b, text, lang, entry["name"], res, (options or {}).get("path"))
+            if res.pop("searched", False) and not searched:
+                searched = {"tool": b.name, "version": version, "method": b.method, "trust": b.trust, **res, "status": "bounded_no_violation"}
             if bounded and res["status"] not in ("tool_proved",) + (() if covered else ("potential_counterexample",)):
                 continue
             entry["backend"] = {"tool": b.name, "version": version, "method": b.method, "trust": b.trust, **res}
@@ -1248,6 +1267,9 @@ def _in_turn(text, lang, report, specs, tools, chosen, options):
                 bounded = limited(lang, res)
                 if not bounded:
                     break
+        if searched and entry["status"] in UNDECIDED:       # nobody decided it: say at least that a search found nothing
+            entry["engine_status"], entry["engine_reason"] = entry["status"], entry.get("reason")
+            entry["backend"], entry["status"], entry["reason"] = searched, searched["status"], searched["reason"]
 
 
 def assist(text, lang, report, chosen="auto", options=None):

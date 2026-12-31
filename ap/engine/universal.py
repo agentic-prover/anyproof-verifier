@@ -2553,6 +2553,7 @@ def c_operators(text):
 
     def outside(t):
         t = re.sub(r"\b([A-Za-z_]\w*)\.(?:len\(\)|length\b(?!\s*\())", r"len(\1)", t)
+        t = names_check.SUFFIX.sub(lambda m: m[1] or m[2], t)
         t = re.sub(r"&&", " and ", t)
         t = re.sub(r"\|\|", " or ", t)
         t = re.sub(r"!(?!=)", " not ", t)

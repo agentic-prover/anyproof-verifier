@@ -536,6 +536,21 @@ def asked(text, lang, report, chosen, path):
                 b["status"] = e["status"] = "inconclusive"
                 b["reason"] = e["reason"] = "%s found nothing wrong, but it read the file without the project's switches, and %s" % (b.get("tool"), changed[e["name"]])
                 b.pop("within", None)
+            fenced(text, lang, e, path)
+
+
+def fenced(text, lang, e, path):
+    """The last word for every route by which a tool's proof comes in: it counts only for code on the list in fence.py (`backends.compared`)."""
+    b = e.get("backend") or {}
+    tool = next((t for t in backends.REGISTRY if t.name == b.get("tool")), None)
+    if tool is None or e["status"] != b.get("status"):
+        return
+    now = backends.compared(tool, text, lang, e["name"], b, path)
+    if now is not b:
+        b["status"] = e["status"] = "bounded_no_violation" if now["searched"] else "inconclusive"
+        b["reason"] = e["reason"] = now["reason"]
+        b.pop("within", None)
+        e.pop("within", None)
 
 
 def hybrid(text, lang, report, path, specs, chosen="auto"):

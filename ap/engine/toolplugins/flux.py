@@ -301,6 +301,7 @@ def generate(text, func, spec):
 
 class Flux(backends.Backend):
     name, langs, method, adapter = "flux", ("rust",), backends.DEDUCTIVE, True
+    own_list = ('rust',)          # a full list of constructs of its own, see fence.py
     trust = ("Flux's refinement type checker for Rust's MIR with strict overflow checking, its own specifications of "
              "`len`, of indexing a Vec and of integer ranges (flux_core, flux_alloc), liquid-fixpoint and the Z3 solver, "
              "accepted without a proof certificate; the contract as translated to refinements over mathematical "

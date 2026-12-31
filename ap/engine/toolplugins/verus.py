@@ -586,6 +586,7 @@ def generate(text, func, spec):
 
 class Verus(backends.Backend):
     name, langs, method, adapter = "verus", ("rust",), backends.DEDUCTIVE, True
+    own_list = ('rust',)          # a full list of constructs of its own, see fence.py
     trust = ("Verus's translation of Rust inside its verus! macro to verification conditions, its vstd "
              "specifications of slices and Vec, and the Z3 solver, accepted without a proof certificate; the "
              "contract as translated to a Verus specification over mathematical integers by AnyProof; the "

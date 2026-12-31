@@ -241,9 +241,14 @@ def compiled(path, text):
         said = build(work, path, text, package, sources, classes, archives, top)
         with open(os.path.join(work, "said.json"), "w", encoding="utf-8") as fh:
             json.dump(said, fh)
-        for old in os.listdir(base):
-            if old.startswith(where + "-"):
-                shutil.rmtree(os.path.join(base, old), ignore_errors=True)
+        for old in os.listdir(base):        # builds of earlier texts of this file; another check may be using one of the last minutes, or this very one
+            if old.startswith(where + "-") and old != os.path.basename(place):
+                try:
+                    unused = time.time() - os.path.getmtime(os.path.join(base, old)) > 900
+                except OSError:
+                    continue
+                if unused:
+                    shutil.rmtree(os.path.join(base, old), ignore_errors=True)
         try:
             os.rename(work, place)
         except OSError:

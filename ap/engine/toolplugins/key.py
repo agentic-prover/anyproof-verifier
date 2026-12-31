@@ -395,6 +395,8 @@ class Key(backends.Backend):
             raise Unstated("a static initialiser, which KeY does not model here")
         if not m["plain"] or not m["body"] or re.search(r"\b(?:abstract|native|synchronized)\b", m["mods"]):
             raise Unstated("not a plain method with a body")
+        if re.search(r"\b(?:byte|short|char)\b", text) and re.search(r"[\w\])]\s*(?:\+\+|--)", text):
+            raise Unstated("x++ or x-- in a file with byte, short or char, which KeY does not cut to the width")
         if not re.search(r"\bstatic\b", m["mods"]):
             raise Unstated("an instance method: its object's state is not part of the written contract")
         if any(kind != "class_declaration" or generic for _, kind, generic in m["chain"]):

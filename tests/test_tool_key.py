@@ -130,8 +130,10 @@ class Statement(unittest.TestCase):
                 "class A { static int f(String x) { return 1; } }",
                 "class A { static int f(int[][] x) { return 1; } }",
                 "class A { static char f(int x) { return 'a'; } }",
+                "class A { static int f(int x) { char h = (char) x; h--; return h; } }",      # KeY 3.0 does not cut h to 16 bits
                 "interface A { static int f(int x) { return x; } }"):
             self.assertIsNone(self.stated(source, "f", {"ensures": ["result == 1"]}), source)
+        self.assertIsNotNone(self.stated("class A { static int f(int x) { x--; return x; } }", "f", {"ensures": ["result == 1"]}))
         self.assertIsNone(TOOL.check(ok, "java", "f", {"requires": [], "ensures": []}, {}))
 
     def test_what_is_written_for_key(self):

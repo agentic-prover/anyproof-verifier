@@ -195,7 +195,8 @@ class OneMethod(unittest.TestCase):
         self.assertEqual(both["px"]["engine_status"], "unsupported")
         # a tool's verdict names the tool, and a bounded tool never yields a proof
         d_ = both["is_digit"]
-        self.assertIn(d_["status"], ("tool_proved", "bounded_proof", "bounded_no_violation", "potential_counterexample"), d_)
+        self.assertIn(d_["status"], ("tool_proved", "bounded_proof", "bounded_no_violation", "potential_counterexample", "unsupported"), d_)
+        self.assertTrue(d_["status"] != "unsupported" or "no proof here" in d_["backend"]["reason"])
         self.assertTrue(d_["backend"]["tool"])
         if d_["status"] == "tool_proved":
             self.assertEqual(d_["backend"]["method"], "deductive")
@@ -440,7 +441,8 @@ class ExternalProvers(unittest.TestCase):
         self.assertEqual(got["sat"]["status"], "tool_proved")
         self.assertEqual(got["bad"]["status"], "potential_counterexample")
         # A slice is given every content up to a fixed length: a clean run is a proof up to that length only.
-        self.assertEqual(got["slice"]["status"], "bounded_proof")
+        # And `iter` is not on the list of what was compared, so it is no proof at all.
+        self.assertEqual(got["slice"]["status"], "bounded_no_violation")
         self.assertIn("up to 4 elements", got["slice"]["reason"])
 
     @unittest.skipUnless(backends.find_tool("kani"), "kani is not installed")
@@ -454,7 +456,8 @@ class ExternalProvers(unittest.TestCase):
             got = {f["name"]: f for f in project.check_file(d, "b.rs", backend="cross")["functions"]}
         self.assertEqual(got["sum"]["status"], "potential_counterexample")
         self.assertIn("overflow", got["sum"]["backend"]["failures"][0]["what"])
-        self.assertEqual(got["total"]["status"], "bounded_proof")
+        self.assertEqual(got["total"]["status"], "bounded_no_violation")
+        self.assertRegex(got["total"]["reason"], "up to 4 elements.*no proof here: the method iter")
         # A contract over a function with a sequence parameter is not translated: Kani is not asked.
         self.assertNotIn("backend", got["count"])
 
@@ -522,8 +525,8 @@ class Java(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             Path(d, "T.java").write_text(text)
             got = {f["name"]: f for f in project.check_file(d, "T.java", backend="cross")["functions"]}
-        self.assertEqual(got["div"]["status"], "bounded_proof")
-        self.assertIn("translated_contract", got["div"]["backend"])
+        self.assertEqual(got["div"]["status"], "bounded_no_violation")
+        self.assertIn("no proof here: + on something that may be a text", got["div"]["reason"])
         self.assertEqual(got["div2"]["status"], "potential_counterexample")
         self.assertEqual(got["div2"]["backend"]["failures"][0]["what"], "ensures clause violated: result < a")
         # A product of two ints may not fit a long term: not asked.
@@ -540,8 +543,7 @@ class Java(unittest.TestCase):
         self.assertEqual(got["initials"]["status"], "potential_counterexample")
         self.assertTrue(got["initials"]["backend"]["failures"][0]["reran"])     # and the real method failed on that input
         # a throw written on purpose is not reported as a failure
-        self.assertEqual(got["withdraw"]["status"], "bounded_proof")
-        self.assertIn("throws on purpose", str(got["withdraw"]["backend"]["notes"]))
+        self.assertEqual(got["withdraw"]["status"], "bounded_no_violation")
         self.assertEqual(got["size"]["status"], "bounded_proof")
         self.assertIn("non-null", got["size"]["reason"])
         for limit in ("loops up to", "arrays and texts up to", "non-null"):

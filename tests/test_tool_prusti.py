@@ -175,7 +175,7 @@ class WithPrusti(unittest.TestCase):
         self.assertIsNone(TOOL.checks_active())
 
     def test_correct_function_is_proved_by_the_tool(self):
-        for name in ("swap", "zero"):
+        for name in ("swap",):
             f = self.fn[name]
             self.assertEqual(f["status"], "tool_proved", f)
             self.assertEqual(f["backend"]["tool"], "prusti")
@@ -183,6 +183,15 @@ class WithPrusti(unittest.TestCase):
             self.assertIn("Termination is not claimed", f["reason"])
         self.assertEqual(self.fn["swap"]["backend"]["translated_contract"]["requires"],
                          ["((i < a.len()) && (j < a.len()))"])
+
+    def test_no_proof_of_a_loop(self):
+        # Prusti proves this false contract: 65534 for p = 4294836225. It takes the end of the loop to be unreachable there.
+        root = ("// ensures: (result + 1) * (result + 1) > p\npub fn f(p: u32) -> u32 {\n    let mut low: u32 = 0;\n    let mut high: u32 = 65535;\n    while low + 1 < high {\n"
+                "        let m = low + (high - low) / 2;\n        if m as u64 * m as u64 <= p as u64 { low = m; } else { high = m; }\n    }\n    low\n}\n")
+        for source, name in ((root, "f"), (SLICES, "zero"), ("fn g(x: i32) -> i32 { let mut i = 0; while i < 3 { i += 1; } x }\n// ensures: true\nfn f(x: i32) -> i32 { g(x) }\n", "f")):
+            got = ask(source, name)
+            self.assertEqual(got["status"], "unsupported", got)
+            self.assertIn("loop", got["reason"])
 
     def test_wrong_function_is_not_proved_and_not_called_a_counterexample(self):
         self.assertEqual(self.fn["swap_wrong"]["status"], "counterexample_confirmed")       # by a real run, before the tool is asked
@@ -220,11 +229,11 @@ class WithPrusti(unittest.TestCase):
         }
         with ThreadPoolExecutor(3) as pool:
             got = dict(zip(cases, pool.map(lambda s: ask(s, "f"), cases.values())))
-        for name in ("undefined", "overflow", "vacuous", "diverges", "callee"):
+        self.assertEqual(got.pop("diverges")["status"], "unsupported")
+        for name in ("undefined", "overflow", "vacuous", "callee"):
             self.assertEqual(got[name]["status"], "inconclusive", (name, got[name]))
         self.assertIn("could not prove 'ensures: result == a[i]'", got["undefined"]["reason"])
         self.assertIn("ensures(false)", got["vacuous"]["reason"])
-        self.assertIn("ensures(false)", got["diverges"]["reason"])
         self.assertIn("in g", got["callee"]["reason"])
         self.assertEqual(got["modular"]["status"], "tool_proved", got["modular"])
         self.assertEqual(got["modular"]["functions_verified"], ["g", "f"])
