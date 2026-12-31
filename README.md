@@ -104,7 +104,7 @@ needs the language's compiler or interpreter.
 | Language | Proof | Search up to a limit | Testing |
 |---|---|---|---|
 | Ada | SPARK / GNATprove | none | own tester |
-| C | own method, CPAchecker, Frama-C/WP, SAW, Ultimate Automizer, VerCors, VeriFast | CBMC, Crux, KLEE, SMACK | AFL++, DeepState, FuzzTest, honggfuzz, libFuzzer, RapidCheck |
+| C | own method, CPAchecker, ESBMC, Frama-C/WP, SAW, Ultimate Automizer, VerCors, VeriFast | CBMC, Crux, KLEE, SMACK | AFL++, DeepState, FuzzTest, honggfuzz, libFuzzer, RapidCheck |
 | C# | none | none | CsCheck, FsCheck, Hedgehog, SharpFuzz |
 | C++ | own method (the part that is also C) | ESBMC | AFL++, DeepState, FuzzTest, honggfuzz, libFuzzer, RapidCheck |
 | Clojure | none | none | test.check |
