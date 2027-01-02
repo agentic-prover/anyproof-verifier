@@ -80,7 +80,8 @@ static void check(Ref cond, bool ok, const char *kind) {
 static int AT = 0;      // the source line of the condition being decided (set by AP_AT)
 struct Bool {
   bool c; Ref r;
-  Bool(bool v) : c(v), r{3, v} {}
+  // From bool and the integer types only. A double, an enumerator or a pointer would reach bool by a conversion of C++'s own and count as 1.
+  template <class T, class = typename std::enable_if<std::is_integral<T>::value>::type> Bool(T v) : c(v != 0), r{3, v != 0} {}
   Bool(bool v, Ref x) : c(v), r(x) {}
   explicit operator bool() const {
     add_event("[\"br\"," + r.json() + "," + (c ? "true" : "false") + "," + num(AT) + "]");
